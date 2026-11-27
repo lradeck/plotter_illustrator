@@ -103,11 +103,28 @@ function intField(id) {
     return isNaN(n) ? null : n;
 }
 
+var feedRunning = false;
+
+function setFeedAbort(live) {
+    var abort = document.getElementById("feed-abort");
+    if (!abort) return;
+    if (live) {
+        abort.disabled = false;
+        abort.removeAttribute("disabled");
+    } else {
+        abort.disabled = true;
+    }
+}
+
 function setBusy(value) {
     busy = value;
     var buttons = document.querySelectorAll("button");
     var i;
-    for (i = 0; i < buttons.length; i++) buttons[i].disabled = value;
+    for (i = 0; i < buttons.length; i++) {
+        if (buttons[i].id === "feed-abort" || buttons[i].id === "busy-abort") continue;
+        buttons[i].disabled = value;
+    }
+    setFeedAbort(value && feedRunning);
     if (!value) hideProgress();
 }
 
@@ -1075,6 +1092,116 @@ function startSquares() {
     });
 }
 
+function wholeCount(id, fallback) {
+    var n = parseInt(String(document.getElementById(id).value).replace(",", "."), 10);
+    if (isNaN(n) || n < 1) n = fallback;
+    return n;
+}
+
+function jobCopies() {
+    return wholeCount("job-count", 1);
+}
+
+var copyTimer = null;
+var copyTick = null;
+var copyAbort = false;
+var copyContinue = null;
+
+function clearCopyWait() {
+    if (copyTimer) {
+        clearTimeout(copyTimer);
+        copyTimer = null;
+    }
+    if (copyTick) {
+        clearInterval(copyTick);
+        copyTick = null;
+    }
+}
+
+function showBusyAbort(on) {
+    var button = document.getElementById("busy-abort");
+    if (!button) return;
+    button.className = on ? "" : "hidden";
+    if (on) {
+        button.disabled = false;
+        button.removeAttribute("disabled");
+    }
+}
+
+function jobPauseMs() {
+    var n = parseInt(String(document.getElementById("job-pause").value).replace(",", "."), 10);
+    if (isNaN(n) || n < 0) n = 10000;
+    return n;
+}
+
+function copyGapMs(jobPath) {
+    var fs = nodeRequire("fs");
+    var job = null;
+    var seconds = 0;
+    try {
+        job = JSON.parse(fs.readFileSync(jobPath, "utf8"));
+    } catch (eJob) {}
+    seconds = jobSeconds({ job: job });
+    if (!(seconds > 0)) seconds = 0;
+    return Math.round(seconds * 1000) + jobPauseMs();
+}
+
+function abortCopies() {
+    copyAbort = true;
+    if (!copyTimer && !copyTick) return;
+    clearCopyWait();
+    if (copyContinue) copyContinue();
+}
+
+function sendCopies(sendArgs, copies, jobPath, done) {
+    var index = 0;
+    var gap = copies > 1 ? copyGapMs(jobPath) : 0;
+    var settled = false;
+    copyAbort = false;
+    showBusyAbort(copies > 1);
+    function finish(err) {
+        if (settled) return;
+        settled = true;
+        clearCopyWait();
+        copyContinue = null;
+        showBusyAbort(false);
+        done(err, index);
+    }
+    function next() {
+        if (copyAbort) {
+            finish(null);
+            return;
+        }
+        writeProgress(0.86 + 0.14 * (index / copies), "Sende Kopie " + (index + 1) + " von " + copies);
+        runPython(sendArgs, function (err) {
+            var left;
+            if (settled) return;
+            if (err) {
+                finish(err);
+                return;
+            }
+            index += 1;
+            if (index >= copies || copyAbort) {
+                finish(null);
+                return;
+            }
+            left = gap;
+            writeProgress(0.86 + 0.14 * (index / copies), "Kopie " + index + " von " + copies + " laeuft. Naechster Bogen in " + Math.ceil(left / 1000) + "s");
+            copyTick = setInterval(function () {
+                left -= 1000;
+                if (left < 0) left = 0;
+                writeProgress(0.86 + 0.14 * (index / copies), "Kopie " + index + " von " + copies + " laeuft. Naechster Bogen in " + Math.ceil(left / 1000) + "s");
+            }, 1000);
+            copyTimer = setTimeout(function () {
+                clearCopyWait();
+                next();
+            }, gap);
+        });
+    }
+    copyContinue = next;
+    next();
+}
+
 function sendJob() {
     var jobPath = tempPath("plotter_job.json");
     var marked = document.getElementById("marked").checked;
@@ -1103,14 +1230,15 @@ function sendJob() {
         }
         var host = document.getElementById("host").value.replace(/^\s+|\s+$/g, "");
         var port = document.getElementById("port").value.replace(/^\s+|\s+$/g, "");
+        var copies = jobCopies();
         var sendArgs = [PLOTTER_PY, jobPath, "--host", host, "--port", port];
-        writeProgress(0.86, "Sende an den Plotter");
-        runPython(sendArgs, function (err) {
+        sendCopies(sendArgs, copies, jobPath, function (err, sent) {
             setBusy(false);
             if (err) setStatus(err);
+            else if (sent < copies) setStatus("Gestoppt nach " + sent + " von " + copies + " Kopien.");
             else {
                 rememberJob(jobPath, host, port, count);
-                setStatus("Gesendet: " + count + " Pfade, " + skipped + " ausgelassen. " + host);
+                setStatus("Gesendet: " + copies + (copies === 1 ? " Kopie, " : " Kopien, ") + count + " Pfade, " + skipped + " ausgelassen. " + host);
             }
         });
     });
@@ -2257,6 +2385,136 @@ document.getElementById("tool-ok").addEventListener("click", function () {
 });
 document.getElementById("color-load").addEventListener("click", loadColorConfig);
 document.getElementById("plot").addEventListener("click", plot);
+document.getElementById("busy-abort").addEventListener("click", abortCopies);
+document.getElementById("sheet-feed").addEventListener("click", function () {
+    if (busy) return;
+    openSheet("feed-sheet");
+});
+document.getElementById("feed-close").addEventListener("click", function () {
+    if (feedRunning) return;
+    closeSheet("feed-sheet");
+});
+document.getElementById("feed-run").addEventListener("click", runFeed);
+document.getElementById("feed-abort").addEventListener("click", abortFeed);
+["job-count", "job-pause", "feed-count"].forEach(function (id) {
+    document.getElementById(id).addEventListener("change", saveCountSettings);
+});
+
+var feedAbort = false;
+var feedTimer = null;
+var feedTick = null;
+var feedSent = 0;
+var feedTotal = 0;
+
+function saveCountSettings() {
+    var fs = nodeRequire("fs");
+    var data = readConnectionFile();
+    data["job-count"] = document.getElementById("job-count").value;
+    data["job-pause"] = document.getElementById("job-pause").value;
+    data["feed-count"] = document.getElementById("feed-count").value;
+    fs.writeFileSync(CONNECTION_FILE, JSON.stringify(data, null, 2));
+}
+
+function feedStatus(text) {
+    var box = document.getElementById("feed-status");
+    if (box) box.textContent = text || "";
+    setStatus(text || "");
+}
+
+function clearFeedWait() {
+    if (feedTimer) {
+        clearTimeout(feedTimer);
+        feedTimer = null;
+    }
+    if (feedTick) {
+        clearInterval(feedTick);
+        feedTick = null;
+    }
+}
+
+function finishFeed(text) {
+    clearFeedWait();
+    feedRunning = false;
+    feedAbort = false;
+    setBusy(false);
+    feedStatus(text || "");
+}
+
+function abortFeed() {
+    if (!feedRunning) return;
+    feedAbort = true;
+    feedStatus("Abbrechen...");
+    if (feedTimer) finishFeed("Abgebrochen nach " + feedSent + " von " + feedTotal + ".");
+}
+
+function feedJob(pageW, pageH) {
+    return { feed: true, page_mm: [pageW, pageH] };
+}
+
+function runFeed() {
+    var count, gap, host, port, jobPath;
+    if (busy || feedRunning) return;
+    count = wholeCount("feed-count", 1);
+    feedTotal = count;
+    feedSent = 0;
+    gap = jobPauseMs();
+    document.getElementById("feed-count").value = String(count);
+    saveCountSettings();
+    host = document.getElementById("host").value.replace(/^\s+|\s+$/g, "");
+    port = document.getElementById("port").value.replace(/^\s+|\s+$/g, "");
+    jobPath = tempPath("plotter_feed.json");
+    feedAbort = false;
+    feedRunning = true;
+    setBusy(true);
+    setFeedAbort(true);
+    feedStatus("Lese Bogen...");
+    evalHost("pageSize()", function (msg) {
+        var pageW = 210;
+        var pageH = 297;
+        var parts;
+        if (feedAbort) {
+            finishFeed("Abgebrochen.");
+            return;
+        }
+        if (msg.indexOf("ok ") === 0) {
+            parts = msg.split(" ");
+            pageW = parseFloat(parts[1]) || pageW;
+            pageH = parseFloat(parts[2]) || pageH;
+        }
+        nodeRequire("fs").writeFileSync(jobPath, JSON.stringify(feedJob(pageW, pageH)));
+        (function step() {
+            if (feedAbort) {
+                finishFeed("Abgebrochen nach " + feedSent + " von " + count + ".");
+                return;
+            }
+            feedStatus("Sende Auftrag " + (feedSent + 1) + " von " + count);
+            runPython([PLOTTER_PY, jobPath, "--host", host, "--port", port], function (err) {
+                var left;
+                if (!feedRunning) return;
+                if (err) {
+                    finishFeed(err);
+                    return;
+                }
+                feedSent += 1;
+                if (feedAbort || feedSent >= count) {
+                    finishFeed(feedAbort ? ("Abgebrochen nach " + feedSent + " von " + count + ".") : ("Gesendet: " + feedSent + (feedSent === 1 ? " Auftrag." : " Auftraege.")));
+                    return;
+                }
+                left = gap;
+                feedStatus("Auftrag " + feedSent + " von " + count + " ist raus. Naechster in " + Math.ceil(left / 1000) + "s");
+                feedTick = setInterval(function () {
+                    left -= 1000;
+                    if (left < 0) left = 0;
+                    feedStatus("Auftrag " + feedSent + " von " + count + " ist raus. Naechster in " + Math.ceil(left / 1000) + "s");
+                }, 1000);
+                feedTimer = setTimeout(function () {
+                    clearFeedWait();
+                    step();
+                }, gap);
+            });
+        })();
+    });
+}
 var colorSaveTimer = null;
 
 function colorNumberReady(id) {

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VL53L0X</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #141414;
+      color: #f2f2f2;
+      font-family: "Segoe UI", sans-serif;
+    }
+    main { width: min(520px, calc(100vw - 32px)); }
+    .label { color: #9a9a9a; letter-spacing: 0.08em; text-transform: uppercase; font-size: 12px; }
+    .value {
+      margin: 8px 0 0;
+      font-size: 96px;
+      line-height: 0.9;
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+    .unit { font-size: 28px; color: #9a9a9a; margin-left: 8px; }
+    .state { min-height: 24px; margin-top: 12px; color: #d0d0d0; }
+    .state.warn { color: #e6c36a; }
+    .state.bad { color: #e07a7a; }
+    canvas {
+      width: 100%;
+      height: 120px;
+      margin-top: 28px;
+      background: #1c1c1c;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="label">Abstand</div>
+    <div class="value"><span id="mm">–</span><span class="unit">mm</span></div>
+    <div id="state" class="state">Verbinde…</div>
+    <canvas id="chart" width="520" height="120"></canvas>
+  </main>
+  <script>
+    var samples = [];
+    var mmEl = document.getElementById("mm");
+    var stateEl = document.getElementById("state");
+    var canvas = document.getElementById("chart");
+    var ctx = canvas.getContext("2d");
+
+    function draw() {
+      var w = canvas.width;
+      var h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = "#333";
+      ctx.beginPath();
+      ctx.moveTo(0, h - 20);
+      ctx.lineTo(w, h - 20);
+      ctx.stroke();
+      var points = samples.filter(function (n) { return n < 8000; });
+      if (points.length < 2) return;
+      var min = Math.min.apply(null, points);
+      var max = Math.max.apply(null, points);
+      if (max === min) { min -= 10; max += 10; }
+      ctx.strokeStyle = "#7eb6ff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      samples.forEach(function (n, i) {
+        var v = n >= 8000 ? max : n;
+        var x = (i / (samples.length - 1)) * (w - 8) + 4;
+        var y = h - 28 - ((v - min) / (max - min)) * (h - 40);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    function show(data) {
+      if (!data || data.mm == null) {
+        stateEl.className = "state bad";
+        stateEl.textContent = data && data.error ? data.error : "Keine Daten";
+        return;
+      }
+      var far = data.mm >= 8000;
+      mmEl.textContent = far ? "–" : String(data.mm);
+      stateEl.className = far ? "state warn" : "state";
+      stateEl.textContent = far ? "Nichts in Reichweite" : "Live";
+      samples.push(data.mm);
+      if (samples.length > 80) samples.shift();
+      draw();
+    }
+
+    function tick() {
+      fetch("/reading").then(function (res) { return res.json(); }).then(show).catch(function () {
+        stateEl.className = "state bad";
+        stateEl.textContent = "Seite nicht verbunden";
+      });
+    }
+    tick();
+    setInterval(tick, 200);
+  </script>
+</body>
+</html>

@@ -129,6 +129,17 @@ function copyNamed(entry, named) {
     if (typeof named.speedStraight === "number") entry.speedStraight = named.speedStraight;
 }
 
+function pageSize() {
+    try {
+        if (!app.documents.length) return "nodoc";
+        var doc = app.activeDocument;
+        var board = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
+        return "ok " + round3((board[2] - board[0]) / MM) + " " + round3((board[1] - board[3]) / MM);
+    } catch (ePage) {
+        return "ERR " + clean(ePage.message);
+    }
+}
+
 function collectJob(jobPath, blade, turn, selectedOnly, colorsPath, allowDefault) {
     try {
         if (!app.documents.length) return "nodoc";

@@ -31,6 +31,23 @@ def units(mm):
     return int(round(float(mm) * UNITS_PER_MM))
 
 
+def encode_feed(page_mm):
+    """Tell the cutter the sheet size and select the right holder.
+
+    P1 is the right holder. No force and no U or D, so the knife stays up
+    and the head is not sent across the bed.
+    """
+    page_w = units(page_mm[0])
+    page_h = units(page_mm[1])
+    if page_w < 1:
+        page_w = 1
+    if page_h < 1:
+        page_h = 1
+    return "IN FSIZE%d,%d CMD:32,%d,%d,0,0;CMD:35,2,1,0;P1;@" % (
+        page_w, page_h, page_w, page_h
+    )
+
+
 def encode_job(paths, page_mm, origin_mm=(0, 0), accurate=True,
                blade_offset_mm=0.35, overcut_mm=0.0, turn_knife_mm=0.0,
                alternate=False, keep_laps=False):

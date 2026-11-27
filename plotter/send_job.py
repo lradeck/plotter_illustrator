@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from force_card import build_force_card, join_strokes
 from pattern import encode_test_pattern
-from protocol import describe_sent, encode_job, preview_strokes, sent_segments
+from protocol import describe_sent, encode_feed, encode_job, preview_strokes, sent_segments
 
 
 def send_text(payload, host, port, timeout=5.0):
@@ -78,6 +78,8 @@ def sent_view(document):
 
 
 def job_from_document(document):
+    if document.get("feed"):
+        return encode_feed(document.get("page_mm") or [210, 297])
     paths = document["paths"]
     page = document.get("page_mm", [297, 420])
     origin = document.get("origin_mm", [0, 0])

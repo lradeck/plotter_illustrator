@@ -4,6 +4,8 @@ __pycache__/
 .venv/
 venv/
 .env
+wifi_secret.h
+wifi_for_build.h
 
 # Written by the old color list. Cut settings live in the layer names.
 colors.json

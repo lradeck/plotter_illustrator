@@ -75,6 +75,14 @@
                 <path d="M12 16 H21 M12 20 H21 M12 24 H17" fill="none" stroke="#ffb020" stroke-width="2"/>
             </svg>
         </button>
+        <button id="sheet-feed" class="icon" type="button" title="Sheet feeding. Gibt Bogen aus, ohne zu schneiden.">
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+                <path d="M7 5 H17 L22 10 V20 H7 Z" fill="none" stroke="#f2f2f2" stroke-width="2"/>
+                <path d="M17 5 V10 H22" fill="none" stroke="#f2f2f2" stroke-width="2"/>
+                <path d="M14 28 V16" fill="none" stroke="#8ec5ff" stroke-width="2"/>
+                <path d="M9 23 L14 28 L19 23" fill="none" stroke="#8ec5ff" stroke-width="2"/>
+            </svg>
+        </button>
         <button id="split-form" class="icon" type="button" title="Detailgrad. Feine Abschnitte werden pink, gerade Abschnitte dunkelgruen.">
             <svg viewBox="0 0 32 32" aria-hidden="true">
                 <path d="M5 22 L14 16 L23 22" fill="none" stroke="#ff6ad5" stroke-width="2"/>
@@ -97,6 +105,12 @@
         </button>
     </div>
     <ul id="colors"></ul>
+    <div class="line">
+        <label for="job-count">Jobs</label>
+        <input id="job-count" value="1" title="Kopien, wie beim Drucker. Jede Kopie ist ein eigener Auftrag auf einem neuen Bogen. Passes bleibt die Anzahl der Schnitte auf demselben Bogen.">
+        <label for="job-pause">Pause</label>
+        <input id="job-pause" value="10000" title="Millisekunden nach dem Schnitt, bevor die naechste Kopie gesendet wird. Muss reichen, bis der Bogen draussen ist und der naechste liegt.">
+    </div>
     <div class="line material-line">
         <label for="color-config">Material</label>
         <select id="color-config" title="Gespeicherte Einstellung"></select>
@@ -154,6 +168,24 @@
                 <span id="busy-detail">Startet...</span>
                 <span id="busy-pct"></span>
             </div>
+            <button id="busy-abort" type="button" class="hidden">Abbrechen</button>
+        </div>
+    </div>
+
+    <div id="feed-sheet" class="sheet">
+        <div class="sheet-card">
+            <div class="sheet-head">
+                <span>Sheet feeding</span>
+                <button id="feed-close" type="button">Schliessen</button>
+            </div>
+            <label for="feed-count">Jobs</label>
+            <input id="feed-count" value="1" title="Wie viele Auftraege nacheinander gesendet werden. Jeder Auftrag ist eine Ausgabe.">
+            <p class="hint">Eine Kopie ist ein eigener Auftrag mit rechtem Halter. Kein Messer runter, keine Fahrt. Der naechste Auftrag startet erst nach der Pause bei Jobs.</p>
+            <div class="line">
+                <button id="feed-run" type="button">Start</button>
+                <button id="feed-abort" type="button" disabled>Abbrechen</button>
+            </div>
+            <p id="feed-status" class="hint"></p>
         </div>
     </div>
 

@@ -1,0 +1,11 @@
+---
+description: Before flashing the VL53L0X ESP32, ask the user to plug it into the laptop if it is not already there.
+globs: sensor/**/*
+alwaysApply: false
+---
+
+# ESP32 flash goes through the laptop
+
+When the VL53L0X board needs new firmware, flash it from the laptop USB serial port (CH340, often COM4 or COM5) with esptool at 460800.
+
+If that port is not present, stop and ask the user to plug the ESP32 into the laptop. Do this even if the board is already on the tablet or a power bank. Do not start the tablet RFC2217 flash unless the user explicitly says to use that slower path.

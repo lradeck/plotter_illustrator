@@ -353,6 +353,21 @@ button.toggle.on {
 }
 
 .sheet.open { display: block; }
+#feed-sheet { z-index: 40; }
+#feed-abort {
+    background: #8a2a2a;
+    border-color: #8a2a2a;
+    color: #fff;
+}
+#feed-abort:disabled { opacity: 0.45; cursor: default; }
+#busy-abort {
+    margin-top: 12px;
+    width: auto;
+    background: #8a2a2a;
+    border: 1px solid #8a2a2a;
+    color: #fff;
+    padding: 6px 10px;
+}
 
 .sheet-card {
     margin: 8px;

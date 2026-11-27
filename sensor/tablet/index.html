@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sensoren">
+<link rel="manifest" href="manifest.json">
+<title>Sensoren</title>
+<style>
+:root{
+  --bg:#0b1220;--card:#152033;--ink:#e8eef8;--mute:#93a0b5;--line:#243044;
+  --acc:#38bdf8;--good:#34d399;--bad:#f87171;--warn:#fbbf24;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{min-height:100vh;padding:18px 16px 28px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:14px}
+h1{font-size:1.35rem;margin:0}
+.sub{color:var(--mute);font-size:.85rem}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:700px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border-radius:18px;padding:16px 18px;min-height:180px}
+.switch{min-height:0;margin-bottom:12px}
+.label{color:var(--mute);letter-spacing:.06em;text-transform:uppercase;font-size:.75rem}
+.value{font-size:4.2rem;font-weight:700;line-height:.95;margin:10px 0 0;font-variant-numeric:tabular-nums}
+.unit{font-size:1.3rem;color:var(--mute);margin-left:6px}
+.state{min-height:1.4rem;margin-top:8px;color:var(--mute)}
+.state.bad{color:var(--bad)}
+.state.good{color:var(--good)}
+.state.warn{color:var(--warn)}
+canvas{width:100%;height:88px;margin-top:12px;background:#0e1726;border-radius:12px}
+.plug{grid-column:1 / -1}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+button{border:0;border-radius:14px;padding:16px 22px;font-size:1.05rem;font-weight:700;cursor:pointer}
+button.on{background:var(--good);color:#052117}
+button.off{background:#3a1518;color:#fecaca}
+button:disabled{opacity:.45;cursor:default}
+.via{display:inline-block;margin-top:10px;padding:7px 14px;border-radius:999px;font-weight:800;letter-spacing:.04em;font-size:.95rem}
+.via.wlan{background:#1e3a5f;color:#7dd3fc}
+.via.usb{background:#064e3b;color:#6ee7b7}
+.via.none{background:#3a1518;color:#fecaca}
+header .via{margin-top:0}
+.power{font-size:1.4rem;font-weight:700;margin-top:8px}
+.grow{flex:1;min-width:0}
+input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
+</style>
+</head>
+<body>
+<header>
+  <h1>Sensoren</h1>
+  <div class="via none" id="clock">verbinde</div>
+</header>
+<section class="card switch">
+  <div class="row">
+    <div class="grow">
+      <div class="label">Sensor</div>
+      <div class="state" id="sensor-state">An</div>
+      <div class="label" style="margin-top:12px">Frequenz <span id="hz-label">40 Hz</span></div>
+      <input id="hz" type="range" min="1" max="40" value="40">
+    </div>
+    <button id="sensor-btn" class="on">Aus</button>
+  </div>
+  <div class="label" style="margin-top:12px">Verbindung</div>
+  <div class="row">
+    <button id="link-usb" class="on" style="flex:1">USB</button>
+    <button id="link-wlan" class="off" style="flex:1">WLAN</button>
+  </div>
+</section>
+<div class="grid" id="sensors"></div>
+<section class="card switch">
+  <div class="label">Messung</div>
+  <div class="row">
+    <button id="mark-cover" class="on" style="flex:1">Zudecken</button>
+    <button id="mark-open" class="off" style="flex:1">Aufdecken</button>
+  </div>
+  <div class="state" id="mark-state"></div>
+</section>
+<section class="card plug">
+  <div class="label">Steckdose · AZW-2447-3AE</div>
+  <div class="row">
+    <div class="grow">
+      <div class="state" id="plug-state">suche im Netz</div>
+      <div class="label" style="margin-top:12px">Einschalten unter <span id="mm-label">80 mm</span></div>
+      <input id="threshold" type="range" min="20" max="400" value="80" step="5">
+      <div class="state">wird automatisch gespeichert</div>
+      <div class="power" id="plug-power"></div>
+    </div>
+    <div>
+      <button id="force-btn" class="off">Ein erzwingen</button>
+      <button id="plug-btn" disabled style="margin-top:8px">Ein</button>
+    </div>
+  </div>
+</section>
+<script>
+var samples = [];
+var plugOn = null;
+var lastSeq = -1;
+var seenLink = null;
+var hzDrag = false;
+var mmDrag = false;
+
+function viaName(link) {
+  if (link === "wlan") return "WLAN";
+  if (link === "usb") return "USB";
+  return "kein Sensor";
+}
+
+function viaClass(link) {
+  if (link === "wlan") return "via wlan";
+  if (link === "usb") return "via usb";
+  return "via none";
+}
+
+function card(sensor) {
+  var far = sensor.mm != null && sensor.mm >= 8000;
+  var text = sensor.ok ? (far ? "–" : String(sensor.mm)) : "–";
+  var note = sensor.ok ? (far ? "Nichts in Reichweite" : "Live") : (sensor.error || "keine Daten");
+  var cls = sensor.ok ? (far ? "state warn" : "state good") : "state bad";
+  return '<article class="card"><div class="label">Sensor ' + sensor.id + '</div>'
+    + '<div class="value"><span id="mm-' + sensor.id + '">' + text + '</span><span class="unit">mm</span></div>'
+    + '<div id="link-' + sensor.id + '" class="' + viaClass(sensor.link) + '">' + viaName(sensor.link) + '</div>'
+    + '<div class="' + cls + '">' + note + '</div>'
+    + (sensor.id === 1 ? '<canvas id="chart" width="640" height="160"></canvas>' : '')
+    + '</article>';
+}
+
+function draw() {
+  var canvas = document.getElementById("chart");
+  if (!canvas) return;
+  var ctx = canvas.getContext("2d");
+  var w = canvas.width;
+  var h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  var points = samples.filter(function (n) { return n < 8000; });
+  if (points.length < 2) return;
+  var min = Math.min.apply(null, points);
+  var max = Math.max.apply(null, points);
+  if (max === min) { min -= 10; max += 10; }
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  samples.forEach(function (n, i) {
+    var v = n >= 8000 ? max : n;
+    var x = (i / (samples.length - 1)) * (w - 12) + 6;
+    var y = h - 16 - ((v - min) / (max - min)) * (h - 28);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+}
+
+function showPlug(plug) {
+  var el = document.getElementById("plug-state");
+  var btn = document.getElementById("plug-btn");
+  var power = document.getElementById("plug-power");
+  if (!plug.found) {
+    el.className = "state warn";
+    el.textContent = plug.error || "nicht im Netz";
+    power.textContent = "";
+    btn.disabled = true;
+    btn.textContent = "Ein";
+    btn.className = "off";
+    plugOn = null;
+    return;
+  }
+  plugOn = !!plug.on;
+  el.className = plugOn ? "state good" : "state";
+  el.textContent = plugOn ? "Eingeschaltet" : "Ausgeschaltet";
+  power.textContent = plug.power == null ? "" : (plug.power + " W");
+  btn.disabled = false;
+  btn.textContent = plugOn ? "Aus" : "Ein";
+  btn.className = plugOn ? "on" : "off";
+}
+
+function showForce(light) {
+  var on = !!(light && light.force);
+  var btn = document.getElementById("force-btn");
+  btn.textContent = on ? "Logik" : "Ein erzwingen";
+  btn.className = on ? "on" : "off";
+}
+
+function showLinkChoice(link) {
+  var useUsb = link !== "wlan";
+  var usb = document.getElementById("link-usb");
+  var wlan = document.getElementById("link-wlan");
+  usb.className = useUsb ? "on" : "off";
+  wlan.className = useUsb ? "off" : "on";
+}
+
+function chooseLink(link) {
+  showLinkChoice(link);
+  fetch("/api/link", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({link: link})
+  });
+}
+
+function showSensor(sensor) {
+  var on = !sensor || sensor.on !== false;
+  var el = document.getElementById("sensor-state");
+  var btn = document.getElementById("sensor-btn");
+  el.className = on ? "state good" : "state";
+  el.textContent = on ? "An, steuert die Dose" : "Aus, Dose bleibt wie sie ist";
+  btn.textContent = on ? "Aus" : "An";
+  btn.className = on ? "on" : "off";
+}
+
+function tick() {
+  fetch("/api/status").then(function (r) { return r.json(); }).then(function (data) {
+    var box = document.getElementById("sensors");
+    var first = data.sensors && data.sensors[0];
+    var html = (data.sensors || []).map(card).join("");
+    if (box.getAttribute("data-n") !== String((data.sensors || []).length)) {
+      box.innerHTML = html;
+      box.setAttribute("data-n", String((data.sensors || []).length));
+    } else {
+      (data.sensors || []).forEach(function (sensor) {
+        var node = document.getElementById("mm-" + sensor.id);
+        var far = sensor.mm != null && sensor.mm >= 8000;
+        if (node) node.textContent = sensor.ok && !far ? String(sensor.mm) : "–";
+        var stateEl = node && node.parentNode.parentNode.querySelector(".state");
+        if (stateEl) {
+          stateEl.className = sensor.ok ? (far ? "state warn" : "state good") : "state bad";
+          stateEl.textContent = sensor.ok ? (far ? "Nichts in Reichweite" : "Live") : (sensor.error || "keine Daten");
+        }
+        var linkEl = document.getElementById("link-" + sensor.id);
+        if (linkEl) {
+          linkEl.className = viaClass(sensor.link);
+          linkEl.textContent = viaName(sensor.link);
+        }
+      });
+    }
+    if (first && first.ok && first.mm != null && first.seq !== lastSeq) {
+      lastSeq = first.seq;
+      samples.push(first.mm);
+      if (samples.length > 80) samples.shift();
+      draw();
+    }
+    if (!hzDrag && data.rate_hz) {
+      document.getElementById("hz").value = String(data.rate_hz);
+      document.getElementById("hz-label").textContent = data.rate_hz + " Hz";
+    }
+    if (!mmDrag && data.light && data.light.on_below_mm) {
+      document.getElementById("threshold").value = String(data.light.on_below_mm);
+      document.getElementById("mm-label").textContent = data.light.on_below_mm + " mm";
+    }
+    showPlug(data.plug || {});
+    showForce(data.light);
+    showSensor(data.sensor);
+    var active = data.link || "usb";
+    if (seenLink !== null && seenLink !== active) {
+      samples = [];
+      lastSeq = -1;
+      draw();
+    }
+    seenLink = active;
+    showLinkChoice(active);
+    var linkNow = document.getElementById("clock");
+    linkNow.className = viaClass(first && first.link);
+    linkNow.textContent = viaName(first && first.link);
+  }).catch(function () {
+    document.getElementById("clock").textContent = "Seite nicht verbunden";
+  });
+}
+
+var hzInput = document.getElementById("hz");
+hzInput.onpointerdown = function () { hzDrag = true; };
+hzInput.oninput = function () {
+  hzDrag = true;
+  document.getElementById("hz-label").textContent = hzInput.value + " Hz";
+  fetch("/api/rate", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({hz: Number(hzInput.value)})
+  });
+};
+hzInput.onchange = function () { hzDrag = false; };
+
+var mmInput = document.getElementById("threshold");
+mmInput.onpointerdown = function () { mmDrag = true; };
+mmInput.oninput = function () {
+  mmDrag = true;
+  document.getElementById("mm-label").textContent = mmInput.value + " mm";
+  fetch("/api/threshold", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({mm: Number(mmInput.value)})
+  });
+};
+mmInput.onchange = function () { mmDrag = false; };
+
+document.getElementById("link-usb").onclick = function () { chooseLink("usb"); };
+document.getElementById("link-wlan").onclick = function () { chooseLink("wlan"); };
+
+document.getElementById("sensor-btn").onclick = function () {
+  var turningOn = document.getElementById("sensor-btn").textContent === "An";
+  var btn = document.getElementById("sensor-btn");
+  btn.disabled = true;
+  fetch("/api/sensor", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({on: turningOn})
+  }).then(function (r) { return r.json(); }).then(function (data) {
+    showSensor(data);
+  }).catch(function () {
+    btn.disabled = false;
+  }).then(function () {
+    btn.disabled = false;
+  });
+};
+
+document.getElementById("force-btn").onclick = function () {
+  var forcing = document.getElementById("force-btn").textContent === "Ein erzwingen";
+  var btn = document.getElementById("force-btn");
+  btn.disabled = true;
+  fetch("/api/force", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({on: forcing})
+  }).then(function (r) { return r.json(); }).then(function (data) {
+    showForce(data);
+  }).catch(function () {
+    btn.disabled = false;
+  }).then(function () {
+    btn.disabled = false;
+  });
+};
+
+function mark(kind) {
+  var btn = document.getElementById(kind === "cover" ? "mark-cover" : "mark-open");
+  btn.disabled = true;
+  fetch("/api/mark", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({event: kind})
+  }).then(function (r) { return r.json(); }).then(function () {
+    document.getElementById("mark-state").textContent = kind === "cover" ? "Zudecken gespeichert" : "Aufdecken gespeichert";
+  }).catch(function () {
+    document.getElementById("mark-state").textContent = "nicht gespeichert";
+  }).then(function () {
+    btn.disabled = false;
+  });
+}
+document.getElementById("mark-cover").onclick = function () { mark("cover"); };
+document.getElementById("mark-open").onclick = function () { mark("uncover"); };
+
+document.getElementById("plug-btn").onclick = function () {
+  if (plugOn == null) return;
+  var btn = document.getElementById("plug-btn");
+  btn.disabled = true;
+  fetch("/api/plug", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({on: !plugOn})
+  }).then(function (r) { return r.json(); }).then(function (data) {
+    showPlug(data.found ? data : {found:false, error:data.error || "nicht im Netz"});
+  }).catch(function () {
+    btn.disabled = false;
+  });
+};
+
+tick();
+setInterval(tick, 50);
+</script>
+</body>
+</html>
