@@ -2,6 +2,7 @@
 #include <WiFiUdp.h>
 #include <Wire.h>
 #include <VL53L0X.h>
+#include "esp_task_wdt.h"
 #include "wifi_secret.h"
 
 // ESP32 default I2C: SDA = GPIO21, SCL = GPIO22.
@@ -59,9 +60,32 @@ static void sendReading(const char *line) {
 
 static bool wireUp = false;
 
+// A reset of the ESP32 leaves the distance chip powered. If it was mid-read it
+// can hold SDA low, and the next init then never returns. Clock the bus free
+// before talking to it again.
+static void recoverBus() {
+  pinMode(SCL_PIN, OUTPUT);
+  pinMode(SDA_PIN, INPUT_PULLUP);
+  for (int i = 0; i < 16; i++) {
+    digitalWrite(SCL_PIN, HIGH);
+    delayMicroseconds(8);
+    digitalWrite(SCL_PIN, LOW);
+    delayMicroseconds(8);
+    if (digitalRead(SDA_PIN)) break;
+  }
+  pinMode(SDA_PIN, OUTPUT);
+  digitalWrite(SDA_PIN, LOW);
+  delayMicroseconds(8);
+  digitalWrite(SCL_PIN, HIGH);
+  delayMicroseconds(8);
+  digitalWrite(SDA_PIN, HIGH);
+  delayMicroseconds(8);
+  pinMode(SDA_PIN, INPUT_PULLUP);
+  pinMode(SCL_PIN, INPUT_PULLUP);
+}
+
 static void initSensor() {
-  // End the bus first. A failed range leaves the I2C peripheral mid-transaction,
-  // and a later read then stays at "out of range" until this reset.
+  recoverBus();
   if (wireUp) Wire.end();
   Wire.begin(SDA_PIN, SCL_PIN);
   wireUp = true;
@@ -75,8 +99,14 @@ static void initSensor() {
 
 void setup() {
   Serial.begin(115200);
-  delay(200);
+  delay(400);
   Serial.println("vl53 start");
+  esp_task_wdt_config_t wdt = {};
+  wdt.timeout_ms = 4000;
+  wdt.idle_core_mask = 0;
+  wdt.trigger_panic = true;
+  esp_task_wdt_reconfigure(&wdt);
+  esp_task_wdt_add(NULL);
   initSensor();
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
@@ -89,6 +119,7 @@ void setup() {
 }
 
 void loop() {
+  esp_task_wdt_reset();
   connectWifi();
   static uint32_t lastHear = 0;
   if (millis() - lastHear > 500) {
@@ -96,7 +127,8 @@ void loop() {
     hearTablet();
   }
   if (!sensorOk) {
-    delay(500);
+    sendReading("mm 8190");
+    delay(200);
     initSensor();
     return;
   }

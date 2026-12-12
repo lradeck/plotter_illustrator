@@ -1,0 +1,5 @@
+{
+  "on_below_mm": 45,
+  "cover_delay_ms": 0,
+  "uncover_delay_ms": 600
+}

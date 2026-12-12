@@ -7,6 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Sensoren">
 <link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>Sensoren</title>
 <style>
 :root{
@@ -37,6 +39,7 @@ canvas{width:100%;height:88px;margin-top:12px;background:#0e1726;border-radius:1
 button{border:0;border-radius:14px;padding:16px 22px;font-size:1.05rem;font-weight:700;cursor:pointer}
 button.on{background:var(--good);color:#052117}
 button.off{background:#3a1518;color:#fecaca}
+button.small{padding:10px 14px;font-size:.9rem}
 button:disabled{opacity:.45;cursor:default}
 .via{display:inline-block;margin-top:10px;padding:7px 14px;border-radius:999px;font-weight:800;letter-spacing:.04em;font-size:.95rem}
 .via.wlan{background:#1e3a5f;color:#7dd3fc}
@@ -51,7 +54,10 @@ input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
 <body>
 <header>
   <h1>Sensoren</h1>
-  <div class="via none" id="clock">verbinde</div>
+  <div class="row">
+    <button id="scan-btn" class="off small">Suchen</button>
+    <div class="via none" id="clock">verbinde</div>
+  </div>
 </header>
 <section class="card switch">
   <div class="row">
@@ -70,14 +76,6 @@ input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
   </div>
 </section>
 <div class="grid" id="sensors"></div>
-<section class="card switch">
-  <div class="label">Messung</div>
-  <div class="row">
-    <button id="mark-cover" class="on" style="flex:1">Zudecken</button>
-    <button id="mark-open" class="off" style="flex:1">Aufdecken</button>
-  </div>
-  <div class="state" id="mark-state"></div>
-</section>
 <section class="card plug">
   <div class="label">Steckdose · AZW-2447-3AE</div>
   <div class="row">
@@ -85,12 +83,17 @@ input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
       <div class="state" id="plug-state">suche im Netz</div>
       <div class="label" style="margin-top:12px">Einschalten unter <span id="mm-label">80 mm</span></div>
       <input id="threshold" type="range" min="20" max="400" value="80" step="5">
+      <div class="label" style="margin-top:12px">Nach Zudecken <span id="cover-label">0 ms</span></div>
+      <input id="cover-delay" type="range" min="0" max="5000" value="0" step="100">
+      <div class="label" style="margin-top:12px">Nach Aufdecken <span id="uncover-label">0 ms</span></div>
+      <input id="uncover-delay" type="range" min="0" max="5000" value="0" step="100">
       <div class="state">wird automatisch gespeichert</div>
       <div class="power" id="plug-power"></div>
     </div>
-    <div>
+    <div style="display:flex;flex-direction:column;gap:8px">
       <button id="force-btn" class="off">Ein erzwingen</button>
-      <button id="plug-btn" disabled style="margin-top:8px">Ein</button>
+      <button id="plug-btn" disabled>Ein</button>
+      <button id="special-btn" class="off">Spezial</button>
     </div>
   </div>
 </section>
@@ -101,6 +104,14 @@ var lastSeq = -1;
 var seenLink = null;
 var hzDrag = false;
 var mmDrag = false;
+var coverDrag = false;
+var uncoverDrag = false;
+
+function delayLabel(ms) {
+  ms = Number(ms) || 0;
+  if (ms >= 1000) return (ms / 1000).toFixed(1).replace(".", ",") + " s";
+  return ms + " ms";
+}
 
 function viaName(link) {
   if (link === "wlan") return "WLAN";
@@ -182,6 +193,13 @@ function showForce(light) {
   btn.className = on ? "on" : "off";
 }
 
+function showSpecial(light) {
+  var on = !!(light && light.special);
+  var btn = document.getElementById("special-btn");
+  btn.textContent = on ? "Spezial an" : "Spezial";
+  btn.className = on ? "on" : "off";
+}
+
 function showLinkChoice(link) {
   var useUsb = link !== "wlan";
   var usb = document.getElementById("link-usb");
@@ -248,8 +266,19 @@ function tick() {
       document.getElementById("threshold").value = String(data.light.on_below_mm);
       document.getElementById("mm-label").textContent = data.light.on_below_mm + " mm";
     }
+    if (data.light && !coverDrag) {
+      var coverMs = data.light.cover_delay_ms || 0;
+      document.getElementById("cover-delay").value = String(coverMs);
+      document.getElementById("cover-label").textContent = delayLabel(coverMs);
+    }
+    if (data.light && !uncoverDrag) {
+      var uncoverMs = data.light.uncover_delay_ms || 0;
+      document.getElementById("uncover-delay").value = String(uncoverMs);
+      document.getElementById("uncover-label").textContent = delayLabel(uncoverMs);
+    }
     showPlug(data.plug || {});
     showForce(data.light);
+    showSpecial(data.light);
     showSensor(data.sensor);
     var active = data.link || "usb";
     if (seenLink !== null && seenLink !== active) {
@@ -293,6 +322,47 @@ mmInput.oninput = function () {
 };
 mmInput.onchange = function () { mmDrag = false; };
 
+function bindDelay(id, labelId, field, dragName) {
+  var input = document.getElementById(id);
+  input.onpointerdown = function () {
+    if (dragName === "cover") coverDrag = true;
+    else uncoverDrag = true;
+  };
+  input.oninput = function () {
+    if (dragName === "cover") coverDrag = true;
+    else uncoverDrag = true;
+    document.getElementById(labelId).textContent = delayLabel(input.value);
+    var body = {};
+    body[field] = Number(input.value);
+    fetch("/api/delay", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body)
+    });
+  };
+  input.onchange = function () {
+    if (dragName === "cover") coverDrag = false;
+    else uncoverDrag = false;
+  };
+}
+bindDelay("cover-delay", "cover-label", "cover", "cover");
+bindDelay("uncover-delay", "uncover-label", "uncover", "uncover");
+
+document.getElementById("scan-btn").onclick = function () {
+  var btn = document.getElementById("scan-btn");
+  btn.disabled = true;
+  btn.textContent = "Suche…";
+  fetch("/api/scan", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: "{}"
+  }).catch(function () {
+  }).then(function () {
+    btn.disabled = false;
+    btn.textContent = "Suchen";
+  });
+};
+
 document.getElementById("link-usb").onclick = function () { chooseLink("usb"); };
 document.getElementById("link-wlan").onclick = function () { chooseLink("wlan"); };
 
@@ -330,23 +400,22 @@ document.getElementById("force-btn").onclick = function () {
   });
 };
 
-function mark(kind) {
-  var btn = document.getElementById(kind === "cover" ? "mark-cover" : "mark-open");
+document.getElementById("special-btn").onclick = function () {
+  var turningOn = document.getElementById("special-btn").textContent === "Spezial";
+  var btn = document.getElementById("special-btn");
   btn.disabled = true;
-  fetch("/api/mark", {
+  fetch("/api/special", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({event: kind})
-  }).then(function (r) { return r.json(); }).then(function () {
-    document.getElementById("mark-state").textContent = kind === "cover" ? "Zudecken gespeichert" : "Aufdecken gespeichert";
+    body: JSON.stringify({on: turningOn})
+  }).then(function (r) { return r.json(); }).then(function (data) {
+    showSpecial(data);
   }).catch(function () {
-    document.getElementById("mark-state").textContent = "nicht gespeichert";
+    btn.disabled = false;
   }).then(function () {
     btn.disabled = false;
   });
-}
-document.getElementById("mark-cover").onclick = function () { mark("cover"); };
-document.getElementById("mark-open").onclick = function () { mark("uncover"); };
+};
 
 document.getElementById("plug-btn").onclick = function () {
   if (plugOn == null) return;
@@ -365,6 +434,7 @@ document.getElementById("plug-btn").onclick = function () {
 
 tick();
 setInterval(tick, 50);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(function () {});
 </script>
 </body>
 </html>

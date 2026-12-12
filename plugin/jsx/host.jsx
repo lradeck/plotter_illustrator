@@ -437,6 +437,26 @@ function addOne(item, color, acc, holder) {
     }
     var note = "";
     try { note = String(item.note || ""); } catch (eNote) {}
+    var dashes = readStrokeDashes(item);
+    var pieces = dashes ? dashPieces(shape.points, item.closed === true, dashes.pattern, dashes.offset) : null;
+    if (pieces) {
+        var d;
+        for (d = 0; d < pieces.length; d++) {
+            acc.paths.push({
+                rgb: rgb,
+                points: pieces[d],
+                shape: { points: pieces[d], forces: null },
+                closed: false,
+                holder: holder || "",
+                layers: layerNames(item),
+                name: pathSettingsName(item),
+                marked: layerMarked(item.layer),
+                picked: pathSelected(item),
+                note: note
+            });
+        }
+        return;
+    }
     acc.paths.push({
         rgb: rgb,
         points: shape.points,
@@ -449,6 +469,180 @@ function addOne(item, color, acc, holder) {
         picked: pathSelected(item),
         note: note
     });
+}
+
+function readStrokeDashes(item) {
+    var src = item;
+    var raw, pattern, i, n, offset, any;
+    try {
+        if (item.parent && item.parent.typename === "CompoundPathItem") src = item.parent;
+    } catch (eParent) {}
+    try {
+        if (!src.stroked) return null;
+        raw = src.strokeDashes;
+    } catch (eDash) {
+        return null;
+    }
+    if (!raw || raw.length < 1) return null;
+    pattern = [];
+    for (i = 0; i < raw.length; i++) pattern.push(Number(raw[i]) / MM);
+    if (!pattern.length) return null;
+    if (pattern.length % 2 === 1) {
+        n = pattern.length;
+        for (i = 0; i < n; i++) pattern.push(pattern[i]);
+    }
+    any = false;
+    for (i = 0; i < pattern.length; i += 2) {
+        if (pattern[i] > 0.01) any = true;
+    }
+    if (!any) return null;
+    offset = 0;
+    try { offset = Number(src.strokeDashOffset) / MM; } catch (eOff) {}
+    if (isNaN(offset)) offset = 0;
+    return { pattern: pattern, offset: offset };
+}
+
+function dashPieces(points, closed, pattern, offset) {
+    var total = polyLength(points, closed);
+    var intervals, plen, phase, i, out, tail, head;
+    if (!(total > 0.05)) return null;
+    intervals = dashIntervals(total, pattern, offset);
+    intervals = mergeTouching(intervals);
+    if (!intervals.length) return [];
+    if (intervals.length === 1 && intervals[0][1] - intervals[0][0] >= total - 0.05) return null;
+    plen = 0;
+    for (i = 0; i < pattern.length; i++) plen += pattern[i];
+    phase = plen > 0 ? mod(offset, plen) : 0;
+    if (closed && intervals.length > 1 && intervals[0][0] <= 0.02 && intervals[intervals.length - 1][1] >= total - 0.02 && dashIsOn(phase, pattern)) {
+        tail = excerpt(points, true, intervals[intervals.length - 1][0], total);
+        head = excerpt(points, true, 0, intervals[0][1]);
+        if (head.length) head.shift();
+        out = [];
+        if (tail.length + head.length >= 2) out.push(tail.concat(head));
+        for (i = 1; i < intervals.length - 1; i++) pushExcerpt(out, points, true, intervals[i][0], intervals[i][1]);
+        return out;
+    }
+    out = [];
+    for (i = 0; i < intervals.length; i++) pushExcerpt(out, points, closed, intervals[i][0], intervals[i][1]);
+    return out;
+}
+
+function pushExcerpt(out, points, closed, start, end) {
+    var piece = excerpt(points, closed, start, end);
+    if (piece.length >= 2) out.push(piece);
+}
+
+function dashIntervals(total, pattern, offset) {
+    var plen = 0;
+    var i, dist, into, on, step, found;
+    for (i = 0; i < pattern.length; i++) plen += pattern[i];
+    if (!(plen > 0)) return [];
+    found = [];
+    dist = 0;
+    while (dist < total - 0.0001) {
+        into = mod(offset + dist, plen);
+        on = dashIsOn(into, pattern);
+        step = dashRemain(into, pattern);
+        if (!(step > 0.0001)) break;
+        if (dist + step > total) step = total - dist;
+        if (on && step >= 0.15) found.push([dist, dist + step]);
+        dist += step;
+    }
+    return found;
+}
+
+function mergeTouching(intervals) {
+    var out = [];
+    var i, prev, cur;
+    for (i = 0; i < intervals.length; i++) {
+        cur = intervals[i];
+        if (!out.length) {
+            out.push([cur[0], cur[1]]);
+            continue;
+        }
+        prev = out[out.length - 1];
+        if (cur[0] - prev[1] <= 0.02) prev[1] = cur[1];
+        else out.push([cur[0], cur[1]]);
+    }
+    return out;
+}
+
+function dashIsOn(into, pattern) {
+    var acc = 0;
+    var i;
+    for (i = 0; i < pattern.length; i++) {
+        acc += pattern[i];
+        if (into < acc - 0.0001) return i % 2 === 0;
+    }
+    return false;
+}
+
+function dashRemain(into, pattern) {
+    var acc = 0;
+    var i;
+    for (i = 0; i < pattern.length; i++) {
+        acc += pattern[i];
+        if (into < acc - 0.0001) return acc - into;
+    }
+    return 0;
+}
+
+function polyLength(points, closed) {
+    var n = points.length;
+    var count = closed ? n : n - 1;
+    var total = 0;
+    var i;
+    for (i = 0; i < count; i++) total += dist2(points[i], points[(i + 1) % n]);
+    return total;
+}
+
+function excerpt(points, closed, start, end) {
+    var n = points.length;
+    var segs = closed ? n : n - 1;
+    var seq = [];
+    var traveled = 0;
+    var started = false;
+    var i, a, b, len, segEnd, from, to, t;
+    if (!(end > start + 0.01)) return seq;
+    for (i = 0; i < segs; i++) {
+        a = points[i];
+        b = points[(i + 1) % n];
+        len = dist2(a, b);
+        if (!(len > 0.0000001)) continue;
+        segEnd = traveled + len;
+        if (segEnd <= start + 0.0001) {
+            traveled = segEnd;
+            continue;
+        }
+        if (traveled >= end - 0.0001) break;
+        from = start > traveled ? start : traveled;
+        to = end < segEnd ? end : segEnd;
+        if (!started) {
+            t = (from - traveled) / len;
+            seq.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            started = true;
+        }
+        if (to >= segEnd - 0.0001) seq.push([b[0], b[1]]);
+        else {
+            t = (to - traveled) / len;
+            seq.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+        traveled = segEnd;
+    }
+    return seq;
+}
+
+function dist2(a, b) {
+    var dx = b[0] - a[0];
+    var dy = b[1] - a[1];
+    return Math.sqrt(dx * dx + dy * dy);
+}
+
+function mod(value, base) {
+    if (!(base > 0)) return 0;
+    var wrapped = value % base;
+    if (wrapped < 0) wrapped += base;
+    return wrapped;
 }
 
 function pathSelected(item) {
