@@ -115,6 +115,7 @@ input, select {
 input { width: 52px; max-width: 100%; }
 select.angle { width: 64px; }
 .range input { width: 52px; }
+.range input:disabled, .range select:disabled { opacity: 0.4; }
 #host { width: 128px; }
 #port { width: 58px; }
 

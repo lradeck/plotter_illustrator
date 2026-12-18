@@ -739,6 +739,16 @@ def main(argv=None):
                         help="extend each square side past the corners, in mm")
     parser.add_argument("--steg", type=float, default=0.5,
                         help="unbroken gap in the middle of each square side, in mm")
+    parser.add_argument("--square-mm", type=float, default=10,
+                        help="side length of each test square, in mm")
+    parser.add_argument("--dashed", action="store_true",
+                        help="draw each square as a dashed contour")
+    parser.add_argument("--gap-min", type=float, default=0.1,
+                        help="smallest dash gap, in mm")
+    parser.add_argument("--gap-max", type=float, default=1.0,
+                        help="largest dash gap, in mm")
+    parser.add_argument("--gap-step", type=float, default=0.1,
+                        help="gap difference from one dashed square to the next, in mm")
     parser.add_argument("--alternate", action="store_true",
                         help="cut later passes from the other end, knife up in between")
     parser.add_argument("--y-axis", choices=("force", "speed"), default="force",
@@ -763,6 +773,11 @@ def main(argv=None):
             steg=args.steg, pen_speed=args.pen_speed, pen_holder=args.pen_holder,
             offset=args.offset,
             titles=not args.no_titles,
+            square_mm=args.square_mm,
+            dashed=args.dashed,
+            gap_min=args.gap_min,
+            gap_max=args.gap_max,
+            gap_step=args.gap_step,
         )
         if args.alternate:
             document["alternate"] = True

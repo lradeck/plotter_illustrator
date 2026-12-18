@@ -347,10 +347,23 @@
                 <input id="square-offset" value="0.35" title="Messerversatz der Quadrate in Millimetern. Der Stift bleibt bei 0.">
                 <label for="overcut" title="0 zeichnet ein geschlossenes Quadrat. Ein Wert darueber zeichnet vier Linien, die um diese Millimeter an den Ecken ueberstehen.">Overcut</label><input id="overcut" value="0" title="0 zeichnet ein geschlossenes Quadrat. Ein Wert darueber zeichnet vier Linien, die um diese Millimeter an den Ecken ueberstehen.">
                 <label for="steg" title="0 schneidet die Seite durch. Ein Wert laesst in der Mitte jeder Seite eine Luecke dieser Breite.">Steg</label><input id="steg" value="0.5" title="0 schneidet die Seite durch. Ein Wert laesst in der Mitte jeder Seite eine Luecke dieser Breite.">
+                <label for="square-size" title="Seitenlaenge jedes Quadrats in Millimetern.">Groesse</label><input id="square-size" value="10" title="Seitenlaenge jedes Quadrats in Millimetern.">
+                <label class="check span2" for="square-dashed">
+                    <input id="square-dashed" type="checkbox">
+                    Gestrichelte Kontur
+                </label>
                 <label class="check span2" for="axis-titles">
                     <input id="axis-titles" type="checkbox" checked>
                     X- und Y-Titel
                 </label>
+            </div>
+            <div id="square-gap" class="range hidden">
+                <div class="range-name">Luecke <span class="limit">mm</span></div>
+                <div class="line">
+                    <label for="gap-min">von</label><input id="gap-min" value="0.1" title="Luecke des ersten Quadrats, in Millimetern.">
+                    <label for="gap-max">bis</label><input id="gap-max" value="1" title="Luecke des letzten Quadrats, in Millimetern.">
+                    <label for="gap-step">Schritt</label><input id="gap-step" value="0.1" title="Jedes weitere Quadrat bekommt eine um diesen Wert groessere Luecke.">
+                </div>
             </div>
             <div class="configs">
                 <div class="range-name">Einstellung</div>

@@ -1,3 +1,5 @@
+import math
+
 """Force, speed and pass-count card.
 
 Three areas sit under each other: one pass, two passes, three passes.
@@ -91,6 +93,9 @@ GLYPHS["e"] = [
 GLYPHS["d"] = [
     [(3.2, 0.4), (3.2, 5.6)],
     [(3.2, 4.4), (0.6, 4.4), (0.6, 0.4), (3.2, 0.4)],
+]
+GLYPHS["."] = [
+    [(1.5, 0.2), (2.5, 0.2), (2.5, 1.2), (1.5, 1.2), (1.5, 0.2)],
 ]
 
 
@@ -308,6 +313,38 @@ def _dedupe(points):
     return kept
 
 
+def float_series(start, stop, step):
+    """Inclusive steps that stay on tenths, hundredths, and so on."""
+    start = round(float(start), 4)
+    stop = round(float(stop), 4)
+    step = abs(float(step))
+    if step < 1e-6:
+        raise ValueError("step must not be 0")
+    if stop < start:
+        start, stop = stop, start
+    count = int(round((stop - start) / step))
+    values = []
+    for index in range(count + 1):
+        value = round(start + index * step, 4)
+        if value > stop + 1e-6:
+            break
+        values.append(value)
+    if not values:
+        values = [start]
+    if values[-1] < stop - 1e-4:
+        values.append(stop)
+    return values
+
+
+def format_gap(value):
+    text = ("%.4f" % float(value)).rstrip("0").rstrip(".")
+    if text.startswith("."):
+        text = "0" + text
+    if text in ("", "-0"):
+        text = "0"
+    return text
+
+
 def series(start, stop, step):
     start = int(start)
     stop = int(stop)
@@ -322,6 +359,18 @@ def series(start, stop, step):
         values.append(value)
         value += step
     return values
+
+
+def rgb_for_gap(index, count):
+    """A distinct color for one gap in a dashed row."""
+    if count <= 1:
+        return [40, 140, 220]
+    share = index / float(count - 1)
+    return [
+        int(round(40 + 180 * share)),
+        int(round(170 - 90 * share)),
+        int(round(220 - 150 * share)),
+    ]
 
 
 def rgb_for(force, speed, passes, forces=None, speeds=None, pass_values=None):
@@ -346,10 +395,19 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
                      force_step=1, speed_min=10, speed_max=50, speed_step=10,
                      pass_min=1, pass_max=3, pass_step=1, travel=TRAVEL,
                      overcut=0, y_axis="force", steg=0, pen_speed=20,
-                     pen_holder="right", offset=0.35, titles=True):
+                     pen_holder="right", offset=0.35, titles=True,
+                     square_mm=SQUARE_MM, dashed=False, gap_min=0.1, gap_max=1.0,
+                     gap_step=0.1):
     forces = series(force_min, force_max, force_step)
     speeds = series(speed_min, speed_max, speed_step)
     pass_values = series(pass_min, pass_max, pass_step)
+    dash_values = None
+    if dashed:
+        # One force, one speed and one pass count. The columns are the gaps.
+        dash_values = float_series(gap_min, gap_max, gap_step)
+        forces = [forces[0]]
+        speeds = [speeds[0]]
+        pass_values = [pass_values[0]]
     if y_axis != "speed":
         y_axis = "force"
     pen_holder = "left" if pen_holder == "left" else "right"
@@ -357,16 +415,23 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
     cut_offset = float(offset)
     y_values = forces if y_axis == "force" else speeds
     x_values = speeds if y_axis == "force" else forces
+    if dash_values is not None:
+        y_values = forces
+        x_values = dash_values
+    square_mm = max(float(square_mm), 1.0)
     overlap = max(float(overcut), 0.0)
     # Each line runs `overlap` past its own square. The gap holds both tips
     # and at least 1 mm of clear space between them.
     gap = max(GAP_MM, 2.0 * overlap + 1.0)
     label_clear = max(1.5, overlap + 0.5)
     side_clear = max(2.0, overlap + 0.5)
-    grid_w = len(x_values) * SQUARE_MM + max(len(x_values) - 1, 0) * gap
-    grid_h = len(y_values) * SQUARE_MM + max(len(y_values) - 1, 0) * gap
+    grid_w = len(x_values) * square_mm + max(len(x_values) - 1, 0) * gap
+    grid_h = len(y_values) * square_mm + max(len(y_values) - 1, 0) * gap
     letter_w = text_width("K", AXIS_MM)
-    left_pad = max(text_width(str(value), DIGIT_MM) for value in y_values) + letter_w + 2.5 + side_clear
+    if dash_values is not None:
+        left_pad = side_clear
+    else:
+        left_pad = max(text_width(str(value), DIGIT_MM) for value in y_values) + letter_w + 2.5 + side_clear
     above = HEAD_MM + 1.5 + DIGIT_MM + label_clear
     block_h = above + grid_h
     area_gap = 8.0
@@ -374,7 +439,7 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
         area_gap += 2.0 * overlap + 1.0 - (above + area_gap)
     stack_h = len(pass_values) * block_h + max(len(pass_values) - 1, 0) * area_gap
     title_gap = 2.0
-    title_h = AXIS_MM + title_gap if titles else 0
+    title_h = AXIS_MM + title_gap if titles and dash_values is None else 0
     total_w = left_pad + grid_w
     total_h = stack_h + title_h
     margin = 12.0 + overlap
@@ -390,46 +455,61 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
         block_bottom = base_y + (len(pass_values) - 1 - area) * (block_h + area_gap)
         top_square_y = None
         for row, y_value in enumerate(y_values):
-            square_y = block_bottom + (len(y_values) - 1 - row) * (SQUARE_MM + gap)
+            square_y = block_bottom + (len(y_values) - 1 - row) * (square_mm + gap)
             if row == 0:
                 top_square_y = square_y
-            row_text = str(y_value)
-            row_label = ("F" if y_axis == "force" else "S") + row_text
-            label_w = text_width(row_text, DIGIT_MM)
-            label_x = squares_x - side_clear - label_w
-            label_y = square_y + (SQUARE_MM - DIGIT_MM) / 2.0
-            for stroke in text_strokes(row_text, DIGIT_MM, label_x, label_y):
-                pens.append(_pen(stroke, pen_force, pen_speed, travel, row_label, pen_holder))
+            if dash_values is None:
+                row_text = str(y_value)
+                row_label = ("F" if y_axis == "force" else "S") + row_text
+                label_w = text_width(row_text, DIGIT_MM)
+                label_x = squares_x - side_clear - label_w
+                label_y = square_y + (square_mm - DIGIT_MM) / 2.0
+                for stroke in text_strokes(row_text, DIGIT_MM, label_x, label_y):
+                    pens.append(_pen(stroke, pen_force, pen_speed, travel, row_label, pen_holder))
             columns = list(enumerate(x_values))
             if row % 2 == 1:
                 columns.reverse()
             for col, x_value in columns:
-                x = squares_x + col * (SQUARE_MM + gap)
-                if y_axis == "force":
+                x = squares_x + col * (square_mm + gap)
+                if dash_values is not None:
+                    force, speed = forces[0], speeds[0]
+                    dash_gap = float(x_value)
+                    color = rgb_for_gap(col, len(x_values))
+                elif y_axis == "force":
                     force, speed = y_value, x_value
+                    dash_gap = None
+                    color = rgb_for(force, speed, passes, forces, speeds, pass_values)
                 else:
                     force, speed = x_value, y_value
+                    dash_gap = None
+                    color = rgb_for(force, speed, passes, forces, speeds, pass_values)
                 cuts.extend(_cut(
                     x, square_y, force, speed, passes, travel,
-                    rgb_for(force, speed, passes, forces, speeds, pass_values),
+                    color,
                     overlap,
                     steg,
                     cut_holder,
                     cut_offset,
+                    square_mm,
+                    dash_gap,
                 ))
                 if row == 0:
-                    col_text = str(x_value)
-                    col_label = ("S" if y_axis == "force" else "F") + col_text
+                    if dash_values is not None:
+                        col_text = format_gap(x_value)
+                        col_label = col_text
+                    else:
+                        col_text = str(x_value)
+                        col_label = ("S" if y_axis == "force" else "F") + col_text
                     col_w = text_width(col_text, DIGIT_MM)
-                    col_x = x + (SQUARE_MM - col_w) / 2.0
-                    col_y = square_y + SQUARE_MM + label_clear
+                    col_x = x + (square_mm - col_w) / 2.0
+                    col_y = square_y + square_mm + label_clear
                     for stroke in text_strokes(col_text, DIGIT_MM, col_x, col_y):
                         pens.append(_pen(stroke, pen_force, pen_speed, travel, col_label, pen_holder))
         head = "%dx" % passes
-        head_y = top_square_y + SQUARE_MM + label_clear + DIGIT_MM + 1.5
+        head_y = top_square_y + square_mm + label_clear + DIGIT_MM + 1.5
         for stroke in text_strokes(head, HEAD_MM, squares_x, head_y):
             pens.append(_pen(stroke, pen_force, pen_speed, travel, head, pen_holder))
-    if titles:
+    if titles and dash_values is None:
         across = "Speed" if y_axis == "force" else "Kraft"
         down = "Kraft" if y_axis == "force" else "Speed"
         across_w = text_width(across, AXIS_MM)
@@ -521,7 +601,8 @@ def _offset_label(mm):
     return text
 
 
-def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="left", offset=0.35):
+def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="left", offset=0.35,
+         square_mm=SQUARE_MM, dash_gap=None):
     holder = "right" if holder == "right" else "left"
     side = "Right" if holder == "right" else "Left"
     common = {
@@ -538,7 +619,7 @@ def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="lef
         ),
         "blade_offset_mm": float(offset),
     }
-    side = SQUARE_MM
+    side = max(float(square_mm), 1.0)
     span = max(float(overcut), 0.0)
     gap = max(float(steg), 0.0)
     if 0 < gap < side:
@@ -556,14 +637,8 @@ def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="lef
             [(x, y + side + span), (x, y + mid + half)],
             [(x, y + mid - half), (x, y - span)],
         ]
-        paths = []
-        for line in lines:
-            path = dict(common)
-            path["closed"] = False
-            path["points_mm"] = [[round(px, 3), round(py, 3)] for px, py in line]
-            paths.append(path)
-        return paths
-    if span <= 0:
+        return _emit_lines(common, _maybe_dash(lines, side, dash_gap))
+    if span <= 0 and dash_gap is None:
         path = dict(common)
         path["closed"] = True
         path["points_mm"] = [
@@ -573,14 +648,26 @@ def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="lef
             [round(x, 3), round(y + side, 3)],
         ]
         return [path]
-    # Four open lines, each running past both corners, so adjacent cuts cross
-    # and the knife stays straight instead of swinging around a corner.
-    lines = [
-        [(x - span, y), (x + side + span, y)],
-        [(x + side, y - span), (x + side, y + side + span)],
-        [(x + side + span, y + side), (x - span, y + side)],
-        [(x, y + side + span), (x, y - span)],
-    ]
+    if span <= 0:
+        lines = [
+            [(x, y), (x + side, y)],
+            [(x + side, y), (x + side, y + side)],
+            [(x + side, y + side), (x, y + side)],
+            [(x, y + side), (x, y)],
+        ]
+    else:
+        # Four open lines, each running past both corners, so adjacent cuts cross
+        # and the knife stays straight instead of swinging around a corner.
+        lines = [
+            [(x - span, y), (x + side + span, y)],
+            [(x + side, y - span), (x + side, y + side + span)],
+            [(x + side + span, y + side), (x - span, y + side)],
+            [(x, y + side + span), (x, y - span)],
+        ]
+    return _emit_lines(common, _maybe_dash(lines, side, dash_gap))
+
+
+def _emit_lines(common, lines):
     paths = []
     for line in lines:
         path = dict(common)
@@ -588,3 +675,43 @@ def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="lef
         path["points_mm"] = [[round(px, 3), round(py, 3)] for px, py in line]
         paths.append(path)
     return paths
+
+
+def _maybe_dash(lines, side, dash_gap):
+    if dash_gap is None:
+        return lines
+    dash = min(2.0, side * 0.45)
+    return _dash_lines(lines, dash, dash_gap)
+
+
+def _dash_lines(lines, dash_mm, gap_mm):
+    """Break each side into dashes separated by one fixed gap."""
+    lengths = []
+    for line in lines:
+        lengths.append(math.hypot(line[1][0] - line[0][0], line[1][1] - line[0][1]))
+    if sum(lengths) <= 0.05:
+        return lines
+    dash = max(float(dash_mm), 0.2)
+    gap = max(float(gap_mm), 0.0)
+    out = []
+    for line, length in zip(lines, lengths):
+        if length < 0.05:
+            continue
+        start, end = line
+        pos = 0.0
+        while pos < length - 0.02:
+            cut_end = min(length, pos + dash)
+            if cut_end - pos >= 0.15:
+                out.append((_at(start, end, pos / length), _at(start, end, cut_end / length)))
+            pos = cut_end
+            if pos >= length - 0.02:
+                break
+            pos = min(length, pos + gap)
+    return out or lines
+
+
+def _at(start, end, t):
+    return (
+        start[0] + (end[0] - start[0]) * t,
+        start[1] + (end[1] - start[1]) * t,
+    )

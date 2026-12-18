@@ -543,7 +543,15 @@ function dashIntervals(total, pattern, offset) {
         into = mod(offset + dist, plen);
         on = dashIsOn(into, pattern);
         step = dashRemain(into, pattern);
-        if (!(step > 0.0001)) break;
+        if (!(step > 0.0001)) {
+            // A repeat can land a hair before the pattern restarts. Treat that
+            // as the start of the next dash instead of ending the line there.
+            if (into <= 0.0001 || into >= plen - 0.0001) {
+                on = dashIsOn(0, pattern);
+                step = dashRemain(0, pattern);
+            }
+            if (!(step > 0.0001)) break;
+        }
         if (dist + step > total) step = total - dist;
         if (on && step >= 0.15) found.push([dist, dist + step]);
         dist += step;

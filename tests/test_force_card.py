@@ -440,6 +440,54 @@ class ForceCardTest(unittest.TestCase):
         self.assertGreater(height[20], height[30])
         self.assertEqual(len(set(path["points_mm"][0][0] for path in cuts)), 1)
 
+    def test_square_size_changes_the_outline(self):
+        job = build_force_card(
+            force_min=10, force_max=10, force_step=1,
+            speed_min=20, speed_max=20, speed_step=10,
+            pass_min=1, pass_max=1, pass_step=1,
+            steg=0,
+            square_mm=20,
+        )
+        cuts = [path for path in job["paths"] if path["mode"] == "cut"]
+        self.assertEqual(len(cuts), 1)
+        points = cuts[0]["points_mm"]
+        self.assertEqual(round(points[1][0] - points[0][0], 3), 20)
+        self.assertEqual(round(points[2][1] - points[0][1], 3), 20)
+
+    def test_dashed_squares_step_through_the_gap_range(self):
+        job = build_force_card(
+            force_min=12, force_max=40, force_step=5,
+            speed_min=30, speed_max=80, speed_step=10,
+            pass_min=2, pass_max=4, pass_step=1,
+            steg=0,
+            dashed=True,
+            gap_min=0.1,
+            gap_max=1.0,
+            gap_step=0.1,
+        )
+        cuts = [path for path in job["paths"] if path["mode"] == "cut"]
+        pens = [path for path in job["paths"] if path["mode"] == "pen"]
+        self.assertTrue(all(path["force"] == 12 and path["cut_speed"] == 30 and path["passes"] == 2 for path in cuts))
+        self.assertTrue(all(path["closed"] is False for path in cuts))
+        origin = min(point[0] for path in cuts for point in path["points_mm"])
+        pitch = SQUARE_MM + 2.5
+        groups = {}
+        for path in cuts:
+            xs = [point[0] for point in path["points_mm"]]
+            mid = (min(xs) + max(xs)) / 2.0
+            index = int(round((mid - (origin + SQUARE_MM / 2.0)) / pitch))
+            groups.setdefault(index, []).append(path)
+        squares = [groups[index] for index in sorted(groups)]
+        self.assertEqual(len(squares), 10)
+        labels = sorted(set(path["label"] for path in pens if not path["label"].endswith("x")))
+        self.assertEqual(labels, ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"])
+        for index, parts in enumerate(squares):
+            expected = round(0.1 * (index + 1), 4)
+            measured = _gaps_on_shared_lines(parts)
+            self.assertGreaterEqual(len(measured), 2)
+            for gap in measured:
+                self.assertAlmostEqual(gap, expected, delta=0.05)
+
     def test_steg_leaves_a_centered_gap_on_every_side(self):
         job = build_force_card(
             force_min=10, force_max=10, force_step=1,
@@ -543,6 +591,11 @@ class ForceCardTest(unittest.TestCase):
         self.assertIn('id="config-export"', html)
         self.assertIn('id="config-import"', html)
         self.assertIn('id="pen-holder"', html)
+        self.assertIn('id="square-size" value="10"', html)
+        self.assertIn('id="square-dashed"', html)
+        self.assertIn('id="gap-min" value="0.1"', html)
+        self.assertIn('id="gap-max" value="1"', html)
+        self.assertIn('id="gap-step" value="0.1"', html)
         self.assertIn('id="square-offset" value="0.35"', html)
         self.assertIn('id="square-angle"', html)
         self.assertIn('id="pen-speed" value="20"', html)
@@ -635,6 +688,22 @@ def _covers(path, corner):
     if abs(y0 - y1) < 0.001:
         return abs(y - y0) < 0.001 and min(x0, x1) - 0.001 <= x <= max(x0, x1) + 0.001
     return abs(x - x0) < 0.001 and min(y0, y1) - 0.001 <= y <= max(y0, y1) + 0.001
+
+
+def _gaps_on_shared_lines(parts):
+    gaps = []
+    for earlier, later in zip(parts, parts[1:]):
+        a0, a1 = earlier["points_mm"]
+        b0, b1 = later["points_mm"]
+        same_row = a0[1] == a1[1] == b0[1] == b1[1]
+        same_column = a0[0] == a1[0] == b0[0] == b1[0]
+        if not same_row and not same_column:
+            continue
+        gaps.append(min(
+            ((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2) ** 0.5
+            for p in (a0, a1) for q in (b0, b1)
+        ))
+    return [gap for gap in gaps if gap > 0.02]
 
 
 def _inside_column(path, left, right):

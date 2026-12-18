@@ -13,7 +13,8 @@ var SQUARE_FIELDS = [
     "force-min", "force-max", "force-step",
     "speed-min", "speed-max", "speed-step",
     "pass-min", "pass-max", "pass-step",
-    "y-axis", "travel", "pen", "pen-speed", "square-offset", "overcut", "steg"
+    "y-axis", "travel", "pen", "pen-speed", "square-offset", "overcut", "steg",
+    "square-size", "gap-min", "gap-max", "gap-step"
 ];
 var EDITOR_PAIRS = [
     ["cfg-force", "force"],
@@ -536,6 +537,10 @@ function applySquareConfig(values) {
         if (values[id] != null) document.getElementById(id).value = values[id];
     }
     syncAngleFrom("square-offset", "square-angle");
+    if (values["square-dashed"] != null) {
+        document.getElementById("square-dashed").checked = values["square-dashed"] === true || values["square-dashed"] === "1" || values["square-dashed"] === "true";
+    }
+    syncSquareDash();
 }
 
 function fillConfigSelect(list, selectedName) {
@@ -1056,11 +1061,38 @@ function cardArgs() {
             "--offset", offsetText("square-offset"),
             "--overcut", String(numberValue("overcut", 0)),
             "--steg", String(numberValue("steg", 0.5)),
+            "--square-mm", String(numberValue("square-size", 10)),
             "--y-axis", yAxis,
             "--pen-holder", document.getElementById("pen-holder").value === "left" ? "left" : "right"
         ]);
     if (!document.getElementById("axis-titles").checked) result.push("--no-titles");
+    if (document.getElementById("square-dashed").checked) {
+        var gapMin = numberValue("gap-min", 0.1);
+        var gapMax = numberValue("gap-max", 1);
+        if (gapMin > gapMax) {
+            var swap = gapMin;
+            gapMin = gapMax;
+            gapMax = swap;
+        }
+        var gapStep = Math.abs(numberValue("gap-step", 0.1));
+        if (gapStep === 0) gapStep = 0.1;
+        result.push("--dashed", "--gap-min", String(gapMin), "--gap-max", String(gapMax), "--gap-step", String(gapStep));
+    }
     return result;
+}
+
+function syncSquareDash() {
+    var box = document.getElementById("square-dashed");
+    var gap = document.getElementById("square-gap");
+    if (!box || !gap) return;
+    var on = box.checked;
+    var locked = ["force-max", "force-step", "speed-max", "speed-step", "pass-max", "pass-step", "y-axis"];
+    var i, field;
+    gap.className = on ? "range" : "range hidden";
+    for (i = 0; i < locked.length; i++) {
+        field = document.getElementById(locked[i]);
+        if (field) field.disabled = on;
+    }
 }
 
 function startSquares() {
@@ -2182,6 +2214,8 @@ document.getElementById("square-close").addEventListener("click", function () {
     closeSheet("square-sheet");
 });
 document.getElementById("square-draw").addEventListener("click", startSquares);
+document.getElementById("square-dashed").addEventListener("change", syncSquareDash);
+syncSquareDash();
 document.getElementById("settings").addEventListener("click", function () {
     openSheet("settings-sheet");
     renderConfigs();
