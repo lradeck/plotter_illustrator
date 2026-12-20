@@ -118,15 +118,25 @@
         <span id="material-current" class="material-current"></span>
     </div>
     <div class="fields">
-        <label for="holder">Holder</label>
-        <select id="holder">
-            <option value="left">Left</option>
-            <option value="right">Right</option>
-        </select>
         <label for="passes">Passes</label>
-        <input id="passes" value="1" title="Zuerst die Anzahl. Danach Force, Speed und Travel fuer jeden Durchgang. Wechselt die Force, hebt das Messer ab.">
+        <input id="passes" value="1" title="Zuerst die Anzahl. Jeder Durchgang hat eigenen Holder, Offset, Force, Speed und Travel. Wechselt der Holder oder die Force, hebt das Messer ab.">
         <div class="pass-card span2">
             <div class="pass-title">Pass 1</div>
+            <label for="holder">Holder</label>
+            <select id="holder" class="pass-field">
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+            </select>
+            <label for="offset">Offset</label>
+            <div class="pair">
+                <select id="angle" class="angle" title="30 Grad setzt 0.25 mm, 45 Grad 0.30 mm, 60 Grad 0.40 mm. Das Feld bleibt editierbar.">
+                    <option value="">°</option>
+                    <option value="30">30°</option>
+                    <option value="45">45°</option>
+                    <option value="60">60°</option>
+                </select>
+                <input id="offset" value="0.35" class="pass-field" title="Messerversatz dieses Durchgangs in Millimetern.">
+            </div>
             <label for="force">Force <span class="limit">max 500</span></label>
             <input id="force" value="20" class="pass-field" title="Maximum 500. Gilt fuer diesen Durchgang.">
             <label for="speed">Speed <span class="limit">max 800</span></label>
@@ -137,21 +147,12 @@
         <div id="pass-rows" class="span2"></div>
         <label for="depth">Depth</label>
         <input id="depth" value="0" title="Wird im Ebenennamen gespeichert und nicht an den Plotter gesendet.">
-        <label for="offset">Offset</label>
-        <div class="pair">
-            <select id="angle" class="angle" title="30 Grad setzt 0.25 mm, 45 Grad 0.30 mm, 60 Grad 0.40 mm. Das Feld bleibt editierbar.">
-                <option value="">°</option>
-                <option value="30">30°</option>
-                <option value="45">45°</option>
-                <option value="60">60°</option>
-            </select>
-            <input id="offset" value="0.35" title="Messerversatz in Millimetern. Der Winkel fuellt einen Vorschlag, den du aendern kannst.">
-        </div>
         <div class="span2 toggle-row">
             <span>Zusammenhaengend</span>
             <button id="stay" type="button" class="toggle on" aria-pressed="true" title="Ja: das Messer bleibt unten, auch zwischen Pfaden die sich beruehren. Nein: das Messer hebt zwischen den Pfaden und den Durchgaengen ab.">Ja</button>
         </div>
-        <select id="mode" class="hidden">
+        <label for="mode">Mode</label>
+        <select id="mode">
             <option value="cut">Cut</option>
             <option value="pen">Pen</option>
             <option value="fold">Fold</option>
@@ -357,6 +358,42 @@
                     X- und Y-Titel
                 </label>
             </div>
+            <label class="check span2" for="square-recipe-on">
+                <input id="square-recipe-on" type="checkbox">
+                Eigene Durchgänge
+            </label>
+            <div id="square-recipe" class="square-recipe hidden">
+                <div class="range-name">Durchgänge</div>
+                <div class="line">
+                    <label for="sq-passes">Anzahl</label>
+                    <input id="sq-passes" value="3" title="Jeder Durchgang hat eigenen Holder, Offset, Force, Speed und Travel. Ein Wechsel des Holders hebt das Messer ab.">
+                </div>
+                <div class="pass-card">
+                    <div class="pass-title">Pass 1</div>
+                    <label for="sq-holder">Holder</label>
+                    <select id="sq-holder" class="pass-field">
+                        <option value="left" selected>Left</option>
+                        <option value="right">Right</option>
+                    </select>
+                    <label for="sq-offset">Offset</label>
+                    <div class="pair">
+                        <select id="sq-angle" class="angle">
+                            <option value="">°</option>
+                            <option value="30">30°</option>
+                            <option value="45">45°</option>
+                            <option value="60">60°</option>
+                        </select>
+                        <input id="sq-offset" value="0.35" class="pass-field">
+                    </div>
+                    <label for="sq-force">Force</label>
+                    <input id="sq-force" value="13" class="pass-field">
+                    <label for="sq-speed">Speed</label>
+                    <input id="sq-speed" value="1" class="pass-field">
+                    <label for="sq-travel-set">Travel speed</label>
+                    <input id="sq-travel-set" value="200" class="pass-field">
+                </div>
+                <div id="sq-pass-rows"></div>
+            </div>
             <div id="square-gap" class="range hidden">
                 <div class="range-name">Luecke <span class="limit">mm</span></div>
                 <div class="line">
@@ -413,15 +450,25 @@
                     <button id="config-import" type="button">Import</button>
                 </div>
                 <div class="fields">
-                    <label for="cfg-holder">Holder</label>
-                    <select id="cfg-holder">
-                        <option value="left">Left</option>
-                        <option value="right">Right</option>
-                    </select>
                     <label for="cfg-passes">Passes</label>
-                    <input id="cfg-passes" value="1" title="Zuerst die Anzahl. Danach Force, Speed und Travel fuer jeden Durchgang. Wechselt die Force, hebt das Messer ab.">
+                    <input id="cfg-passes" value="1" title="Zuerst die Anzahl. Jeder Durchgang hat eigenen Holder, Offset, Force, Speed und Travel.">
                     <div class="pass-card span2">
                         <div class="pass-title">Pass 1</div>
+                        <label for="cfg-holder">Holder</label>
+                        <select id="cfg-holder" class="pass-field">
+                            <option value="left">Left</option>
+                            <option value="right">Right</option>
+                        </select>
+                        <label for="cfg-offset">Offset</label>
+                        <div class="pair">
+                            <select id="cfg-angle" class="angle" title="30 Grad setzt 0.25 mm, 45 Grad 0.30 mm, 60 Grad 0.40 mm. Das Feld bleibt editierbar.">
+                                <option value="">°</option>
+                                <option value="30">30°</option>
+                                <option value="45">45°</option>
+                                <option value="60">60°</option>
+                            </select>
+                            <input id="cfg-offset" value="0.35" class="pass-field" title="Messerversatz dieses Durchgangs in Millimetern.">
+                        </div>
                         <label for="cfg-force">Force <span class="limit">max 500</span></label>
                         <input id="cfg-force" value="20" class="pass-field" title="Maximum 500.">
                         <label for="cfg-speed">Speed <span class="limit">max 800</span></label>
@@ -432,16 +479,6 @@
                     <div id="cfg-pass-rows" class="span2"></div>
                     <label for="cfg-depth">Depth</label>
                     <input id="cfg-depth" value="0" title="Wird gespeichert und nicht an den Plotter gesendet.">
-                    <label for="cfg-offset">Offset</label>
-                    <div class="pair">
-                        <select id="cfg-angle" class="angle" title="30 Grad setzt 0.25 mm, 45 Grad 0.30 mm, 60 Grad 0.40 mm. Das Feld bleibt editierbar.">
-                            <option value="">°</option>
-                            <option value="30">30°</option>
-                            <option value="45">45°</option>
-                            <option value="60">60°</option>
-                        </select>
-                        <input id="cfg-offset" value="0.35" title="Messerversatz in Millimetern. Der Winkel fuellt einen Vorschlag, den du aendern kannst.">
-                    </div>
                     <div class="span2 toggle-row">
                         <span>Zusammenhaengend</span>
                         <button id="cfg-stay" type="button" class="toggle on" aria-pressed="true" title="Ja: das Messer bleibt unten. Nein: das Messer hebt ab.">Ja</button>

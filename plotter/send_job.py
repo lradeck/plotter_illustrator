@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from force_card import build_force_card, join_strokes
+from force_card import build_force_card, join_strokes, parse_recipe
 from pattern import encode_test_pattern
 from protocol import describe_sent, encode_feed, encode_job, preview_strokes, sent_segments
 
@@ -145,9 +145,9 @@ def anchor_top_left(paths):
 
 
 def _arrange(paths):
-    pens = [path for path in paths if path.get("mode") == "pen"]
-    cuts = [path for path in paths if path.get("mode") != "pen"]
-    return _paint_numbers(pens) + _by_document_order(cuts)
+    pens = [path for path in paths if path.get("mode") == "pen" and not path.get("closed", True)]
+    shapes = [path for path in paths if path.get("mode") != "pen" or path.get("closed", True)]
+    return _paint_numbers(pens) + _by_document_order(shapes)
 
 
 def _by_document_order(paths):
@@ -177,6 +177,34 @@ def _passes_across_layers(paths):
     return _join_closed_passes(scheduled)
 
 
+def _text_series(path, key, fallback, count, default):
+    raw = path.get(key)
+    if isinstance(raw, (list, tuple)) and raw:
+        values = [str(value) if value else default for value in raw]
+    else:
+        values = [str(path.get(fallback, default) or default)]
+    if len(values) < count:
+        values.extend([values[-1]] * (count - len(values)))
+    return values[:count]
+
+
+def _float_series(path, key, fallback, count):
+    raw = path.get(key)
+    if isinstance(raw, (list, tuple)) and raw:
+        values = []
+        for value in raw:
+            if value is None or value == "":
+                values.append(None)
+            else:
+                values.append(float(value))
+    else:
+        single = path.get(fallback, None)
+        values = [None if single is None else float(single)]
+    if len(values) < count:
+        values.extend([values[-1]] * (count - len(values)))
+    return values[:count]
+
+
 def _series(path, key, fallback, count, default):
     raw = path.get(key)
     if isinstance(raw, (list, tuple)) and raw:
@@ -195,16 +223,33 @@ def _one_pass(path, lap, count, source):
     forces = _series(path, "forces", "force", count, 20)
     speeds = _series(path, "speeds", "cut_speed", count, 20)
     travels = _series(path, "travels", "travel_speed", count, 20)
+    holders = _text_series(path, "holders", "holder", count, "left")
+    offsets = _float_series(path, "offsets", "blade_offset_mm", count)
     copy["force"] = forces[lap]
     copy["cut_speed"] = speeds[lap]
     copy["travel_speed"] = travels[lap]
     copy["forces"] = [forces[lap]]
     copy["speeds"] = [speeds[lap]]
     copy["travels"] = [travels[lap]]
+    copy["holder"] = holders[lap] if holders[lap] in ("left", "right") else path.get("holder", "left")
+    if offsets[lap] is not None:
+        copy["blade_offset_mm"] = offsets[lap]
+    copy["holders"] = [copy["holder"]]
+    copy["offsets"] = [copy.get("blade_offset_mm")]
     copy.pop("resume", None)
     copy.pop("handoff", None)
     copy["_src"] = source
     return copy
+
+
+def _same_offset(left, right):
+    a = left.get("blade_offset_mm")
+    b = right.get("blade_offset_mm")
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return abs(float(a) - float(b)) < 0.0001
 
 
 def _join_closed_passes(paths):
@@ -220,6 +265,8 @@ def _join_closed_passes(paths):
             and prev.get("force") == path.get("force")
             and prev.get("cut_speed") == path.get("cut_speed")
             and prev.get("travel_speed") == path.get("travel_speed")
+            and prev.get("holder") == path.get("holder")
+            and _same_offset(prev, path)
             and prev.get("stay_down") is not False
         )
         if same_cut:
@@ -747,6 +794,8 @@ def main(argv=None):
                         help="smallest dash gap, in mm")
     parser.add_argument("--gap-max", type=float, default=1.0,
                         help="largest dash gap, in mm")
+    parser.add_argument("--recipe", default="",
+                        help="per-pass cuts: force,speed,travel,holder,offset separated by semicolons")
     parser.add_argument("--gap-step", type=float, default=0.1,
                         help="gap difference from one dashed square to the next, in mm")
     parser.add_argument("--alternate", action="store_true",
@@ -778,6 +827,7 @@ def main(argv=None):
             gap_min=args.gap_min,
             gap_max=args.gap_max,
             gap_step=args.gap_step,
+            recipe=parse_recipe(args.recipe) or None,
         )
         if args.alternate:
             document["alternate"] = True

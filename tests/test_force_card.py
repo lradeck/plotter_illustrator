@@ -488,6 +488,33 @@ class ForceCardTest(unittest.TestCase):
             for gap in measured:
                 self.assertAlmostEqual(gap, expected, delta=0.05)
 
+    def test_recipe_keeps_holder_force_and_speed_per_pass(self):
+        recipe = [
+            {"force": 13, "speed": 1, "travel": 200, "holder": "left", "offset": 0.4},
+            {"force": 8, "speed": 1, "travel": 200, "holder": "left", "offset": 0.4},
+            {"force": 15, "speed": 2, "travel": 80, "holder": "right", "offset": 0.25},
+        ]
+        job = build_force_card(
+            force_min=10, force_max=40, force_step=5,
+            speed_min=10, speed_max=50, speed_step=10,
+            pass_min=1, pass_max=3, pass_step=1,
+            steg=0,
+            recipe=recipe,
+        )
+        cuts = [path for path in job["paths"] if path["mode"] == "cut"]
+        self.assertEqual(len(cuts), 1)
+        path = cuts[0]
+        self.assertEqual(path["passes"], 3)
+        self.assertEqual(path["forces"], [13, 8, 15])
+        self.assertEqual(path["speeds"], [1, 1, 2])
+        self.assertEqual(path["travels"], [200, 200, 80])
+        self.assertEqual(path["holders"], ["left", "left", "right"])
+        self.assertEqual(path["offsets"], [0.4, 0.4, 0.25])
+        self.assertIn("Left F13 S1 T200 O0.4 x1", path["layer"])
+        self.assertIn("Left F8 S1 T200 O0.4 x1", path["layer"])
+        self.assertIn("Right F15 S2 T80 O0.25 x1", path["layer"])
+        self.assertTrue(path["closed"])
+
     def test_steg_leaves_a_centered_gap_on_every_side(self):
         job = build_force_card(
             force_min=10, force_max=10, force_step=1,

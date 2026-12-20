@@ -68,8 +68,10 @@ function drawCard(jsonPath) {
 
 function scanColors(outPath) {
     try {
+        logLine("scan begin");
         if (!app.documents.length) return "nodoc";
         var found = harvest(app.activeDocument);
+        logLine("scan harvest " + found.paths.length);
         var seen = {};
         var list = [];
         var i, item, key, named, entry;
@@ -117,6 +119,8 @@ function copyNamed(entry, named) {
     if (named.forces) entry.forces = named.forces;
     if (named.speeds) entry.speeds = named.speeds;
     if (named.travels) entry.travels = named.travels;
+    if (named.holders) entry.holders = named.holders;
+    if (named.offsets) entry.offsets = named.offsets;
     if (typeof named.offset === "number") entry.offset = named.offset;
     if (typeof named.depth === "number") entry.depth = named.depth;
     if (named.stay === true || named.stay === false) entry.stay = named.stay;
@@ -226,6 +230,8 @@ function blankNamed() {
         forces: null,
         speeds: null,
         travels: null,
+        holders: null,
+        offsets: null,
         speed: null,
         travel: null,
         passes: null,
@@ -256,6 +262,8 @@ function copyIfMissing(named, extra) {
     if (!named.forces && extra.forces) named.forces = extra.forces;
     if (!named.speeds && extra.speeds) named.speeds = extra.speeds;
     if (!named.travels && extra.travels) named.travels = extra.travels;
+    if (!named.holders && extra.holders) named.holders = extra.holders;
+    if (!named.offsets && extra.offsets) named.offsets = extra.offsets;
     if (named.speed === null && extra.speed !== null) named.speed = extra.speed;
     if (named.travel === null && extra.travel !== null) named.travel = extra.travel;
     if (named.passes === null && extra.passes !== null) named.passes = extra.passes;
@@ -282,6 +290,8 @@ function libraryNamed(entry) {
     named.forces = entry.forces && entry.forces.length ? entry.forces : null;
     named.speeds = entry.speeds && entry.speeds.length ? entry.speeds : null;
     named.travels = entry.travels && entry.travels.length ? entry.travels : null;
+    named.holders = entry.holders && entry.holders.length ? entry.holders : seriesFromLaps(entry.laps, "holder");
+    named.offsets = entry.offsets && entry.offsets.length ? entry.offsets : seriesFromLaps(entry.laps, "offset");
     named.speed = numOrNull(entry.speed);
     named.travel = numOrNull(entry.travel);
     named.passes = numOrNull(entry.passes);
@@ -346,7 +356,14 @@ function jobPathFrom(item, holder, mode, named, order, loopForce) {
     if (named.forces && named.forces.length > 1) path.forces = named.forces;
     if (named.speeds && named.speeds.length > 1) path.speeds = named.speeds;
     if (named.travels && named.travels.length > 1) path.travels = named.travels;
-    if (typeof named.offset === "number" && !isNaN(named.offset)) path.blade_offset_mm = named.offset;
+    if (named.holders && named.holders.length) {
+        path.holders = named.holders;
+        path.holder = named.holders[0] === "right" ? "right" : "left";
+    }
+    if (named.offsets && named.offsets.length) {
+        path.offsets = named.offsets;
+        if (typeof named.offsets[0] === "number" && !isNaN(named.offsets[0])) path.blade_offset_mm = named.offsets[0];
+    } else if (typeof named.offset === "number" && !isNaN(named.offset)) path.blade_offset_mm = named.offset;
     if (named.stay === true || named.stay === false) path.stay_down = named.stay === true;
     if (typeof named.depth === "number") path.cut_depth = named.depth;
     if (shape.forces) path.point_forces = shape.forces;
@@ -387,6 +404,9 @@ function drawPath(layer, path, originX, originY) {
     item.stroked = true;
     item.strokeWidth = path.mode === "pen" ? 0.35 : 0.6;
     item.strokeColor = color;
+    // Do not read or write strokeDashes. Illustrator never returns from that
+    // property after a square card is drawn, so the scan afterwards freezes.
+    try { item.note = "solid=1"; } catch (eNote) {}
 }
 
 function harvest(doc) {
@@ -437,7 +457,7 @@ function addOne(item, color, acc, holder) {
     }
     var note = "";
     try { note = String(item.note || ""); } catch (eNote) {}
-    var dashes = readStrokeDashes(item);
+    var dashes = note.indexOf("solid=1") >= 0 ? null : readStrokeDashes(item);
     var pieces = dashes ? dashPieces(shape.points, item.closed === true, dashes.pattern, dashes.offset) : null;
     if (pieces) {
         var d;
@@ -689,21 +709,156 @@ function layerNames(item) {
     return names;
 }
 
-function lapsFromName(name) {
-    var expr = /F\s*(\d+)\s+S\s*(\d+)\s+T\s*(\d+)\s+x\s*(\d+)/gi;
-    var found, count, i, laps = [];
-    while ((found = expr.exec(String(name)))) {
-        count = parseInt(found[4], 10);
-        if (isNaN(count) || count < 1) count = 1;
-        for (i = 0; i < count; i++) {
-            laps.push({
-                force: parseInt(found[1], 10),
-                speed: parseInt(found[2], 10),
-                travel: parseInt(found[3], 10)
-            });
+function skipSpace(text, i) {
+    while (i < text.length && text.charAt(i) === " ") i++;
+    return i;
+}
+
+function readIntAt(text, i) {
+    var n = 0;
+    var any = false;
+    var guard = 0;
+    while (i < text.length && guard < 8 && text.charAt(i) >= "0" && text.charAt(i) <= "9") {
+        n = n * 10 + (text.charCodeAt(i) - 48);
+        i++;
+        any = true;
+        guard++;
+    }
+    if (!any) return null;
+    return { value: n, next: i };
+}
+
+function readFloatAt(text, i) {
+    var whole = readIntAt(text, i);
+    var frac = 0;
+    var scale = 1;
+    var guard = 0;
+    if (!whole) return null;
+    i = whole.next;
+    if (text.charAt(i) === "." || text.charAt(i) === ",") {
+        i++;
+        while (i < text.length && guard < 6 && text.charAt(i) >= "0" && text.charAt(i) <= "9") {
+            scale *= 10;
+            frac = frac * 10 + (text.charCodeAt(i) - 48);
+            i++;
+            guard++;
         }
     }
-    return laps.length ? laps : null;
+    return { value: whole.value + frac / scale, next: i };
+}
+
+function holderWordBefore(text, at) {
+    var head = text.substring(0, at).toLowerCase();
+    var leftAt = head.lastIndexOf("left");
+    var rightAt = head.lastIndexOf("right");
+    var wordAt, word, between;
+    if (leftAt < 0 && rightAt < 0) return "";
+    if (rightAt > leftAt) {
+        wordAt = rightAt;
+        word = "right";
+    } else {
+        wordAt = leftAt;
+        word = "left";
+    }
+    between = text.substring(wordAt + word.length, at).replace(/^\s+|\s+$/g, "");
+    if (between) return "";
+    return word;
+}
+
+function readLapAt(text, at) {
+    var i, force, speed, travel, offset, count;
+    i = skipSpace(text, at + 1);
+    force = readIntAt(text, i);
+    if (!force) return null;
+    i = skipSpace(text, force.next);
+    if (text.charAt(i) !== "S" && text.charAt(i) !== "s") return null;
+    speed = readIntAt(text, i + 1);
+    if (!speed) return null;
+    i = skipSpace(text, speed.next);
+    if (text.charAt(i) !== "T" && text.charAt(i) !== "t") return null;
+    travel = readIntAt(text, i + 1);
+    if (!travel) return null;
+    i = skipSpace(text, travel.next);
+    offset = null;
+    if (text.charAt(i) === "O" || text.charAt(i) === "o") {
+        offset = readFloatAt(text, i + 1);
+        if (!offset) return null;
+        i = skipSpace(text, offset.next);
+    }
+    if (text.charAt(i) !== "x" && text.charAt(i) !== "X") return null;
+    count = readIntAt(text, i + 1);
+    if (!count || !(count.value > 0)) return null;
+    return {
+        force: force.value,
+        speed: speed.value,
+        travel: travel.value,
+        offset: offset ? offset.value : null,
+        count: count.value > 12 ? 12 : count.value,
+        holder: holderWordBefore(text, at),
+        next: count.next
+    };
+}
+
+function lapsFromName(name) {
+    var text = String(name);
+    var lower = text.toLowerCase();
+    var laps = [];
+    var from = 0;
+    var guard = 0;
+    var at, prev, spec, i, anyOffset;
+    var fallbackHolder = holderFromName(name);
+    var sharedOffset = offsetFromName(name);
+    while (from < lower.length && guard < 24) {
+        guard++;
+        at = lower.indexOf("f", from);
+        if (at < 0) break;
+        prev = at > 0 ? lower.charAt(at - 1) : "";
+        if (prev >= "a" && prev <= "z") {
+            from = at + 1;
+            continue;
+        }
+        spec = readLapAt(text, at);
+        if (!spec || spec.next <= at) {
+            from = at + 1;
+            continue;
+        }
+        for (i = 0; i < spec.count; i++) {
+            laps.push({
+                force: spec.force,
+                speed: spec.speed,
+                travel: spec.travel,
+                holder: spec.holder,
+                offset: spec.offset
+            });
+        }
+        from = spec.next;
+    }
+    if (!laps.length) return null;
+    anyOffset = false;
+    for (i = 0; i < laps.length; i++) {
+        if (laps[i].offset !== null && !isNaN(laps[i].offset)) anyOffset = true;
+    }
+    for (i = 0; i < laps.length; i++) {
+        if (laps[i].holder !== "left" && laps[i].holder !== "right") {
+            laps[i].holder = i > 0 ? laps[i - 1].holder : (fallbackHolder || "left");
+        }
+        if (laps[i].offset === null) {
+            if (anyOffset) laps[i].offset = i > 0 ? laps[i - 1].offset : sharedOffset;
+            else laps[i].offset = sharedOffset;
+        }
+    }
+    return laps;
+}
+
+function seriesFromLaps(laps, key) {
+    var out = [];
+    var i, any = false;
+    if (!laps || !laps.length) return null;
+    for (i = 0; i < laps.length; i++) {
+        out.push(laps[i][key] == null || laps[i][key] === "" ? null : laps[i][key]);
+        if (out[i] != null && out[i] !== "") any = true;
+    }
+    return any ? out : null;
 }
 
 function lapColumn(laps, key) {
@@ -731,9 +886,11 @@ function parseLayerName(name) {
         speed: speeds ? speeds[0] : firstNumber(name, /S\s*(\d+)/i),
         travel: travels ? travels[0] : firstNumber(name, /T\s*(\d+)/i),
         passes: laps ? laps.length : firstNumber(name, /x\s*(\d+)/i),
-        holder: holderFromName(name),
+        holder: laps && laps[0].holder ? laps[0].holder : holderFromName(name),
+        holders: laps ? seriesFromLaps(laps, "holder") : null,
+        offsets: laps ? seriesFromLaps(laps, "offset") : null,
         mode: mode,
-        offset: offsetFromName(name),
+        offset: laps && typeof laps[0].offset === "number" ? laps[0].offset : offsetFromName(name),
         depth: tokenNumber(name, "D"),
         stay: stay === null ? null : stay >= 1,
         boost: tokenNumber(name, "B"),

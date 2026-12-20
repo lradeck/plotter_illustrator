@@ -725,6 +725,52 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(text.count("FS14;"), 8)
         self.assertIsNone(re.search(r"FS1;VS1;D", text))
 
+    def test_closed_pen_square_draws_every_side(self):
+        from send_job import job_from_document
+        path = _path("left", "pen", 13, 1, 20, [[0, 0], [10, 0], [10, 10], [0, 10]])
+        path["closed"] = True
+        path["passes"] = 1
+        path["mode"] = "pen"
+        text = job_from_document({
+            "anchor": "top-left",
+            "page_mm": [100, 100],
+            "paths": [path],
+            "accurate": True,
+            "blade_offset_mm": 0,
+            "turn_knife_mm": 0,
+        })
+        downs = re.findall(r"D(-?\d+),(-?\d+)", text)
+        self.assertGreaterEqual(len(downs), 2)
+        self.assertEqual(downs[0], downs[-1])
+
+    def test_a_later_pass_can_switch_holder_and_offset(self):
+        from send_job import _passes_across_layers
+        path = _path("left", "cut", 13, 1, 200, [[0, 0], [20, 0], [20, 20], [0, 20]])
+        path["passes"] = 2
+        path["closed"] = True
+        path["stay_down"] = True
+        path["holders"] = ["left", "right"]
+        path["offsets"] = [0.40, 0.25]
+        path["blade_offset_mm"] = 0.40
+        scheduled = _passes_across_layers([path])
+        self.assertEqual([item["holder"] for item in scheduled], ["left", "right"])
+        self.assertEqual([item["blade_offset_mm"] for item in scheduled], [0.40, 0.25])
+        text = encode_job(scheduled, (100, 100), accurate=True, blade_offset_mm=0.35, turn_knife_mm=0)
+        self.assertLess(text.index("P0;"), text.index("P1;"))
+
+    def test_matching_holder_passes_stay_one_cut(self):
+        from send_job import _passes_across_layers
+        path = _path("left", "cut", 13, 1, 200, [[0, 0], [20, 0], [20, 20], [0, 20]])
+        path["passes"] = 2
+        path["closed"] = True
+        path["stay_down"] = True
+        path["holders"] = ["left", "left"]
+        path["offsets"] = [0.40, 0.40]
+        path["blade_offset_mm"] = 0.40
+        scheduled = _passes_across_layers([path])
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0]["passes"], 2)
+
     def test_each_pass_can_use_its_own_force(self):
         path = _path("left", "cut", 10, 10, 30, [[0, 0], [20, 0]])
         path["passes"] = 2

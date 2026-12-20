@@ -179,6 +179,10 @@ button.toggle.on {
     border-radius: 6px;
 }
 .pass-title { grid-column: 1 / -1; color: #f2f2f2; }
+.pass-card select, .pass-card input { width: 100%; min-width: 0; }
+.square-recipe { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 4px; }
+.square-recipe.hidden { display: none; }
+.pass-card select.angle { width: 64px; flex: 0 0 64px; }
 #pass-rows, #cfg-pass-rows { display: flex; flex-direction: column; gap: 6px; }
 #pass-rows:empty, #cfg-pass-rows:empty { display: none; }
 

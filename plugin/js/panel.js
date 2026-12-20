@@ -304,7 +304,13 @@ function materialFromEditor() {
     var mode = document.getElementById("cfg-mode").value;
     var laps = readLaps("cfg-").map(function (lap) {
         var rounded = roundLap(lap);
-        return { force: String(rounded.force), speed: String(rounded.speed), travel: String(rounded.travel) };
+        return {
+            force: String(rounded.force),
+            speed: String(rounded.speed),
+            travel: String(rounded.travel),
+            holder: rounded.holder,
+            offset: String(rounded.offset)
+        };
     });
     var first = laps[0];
     return {
@@ -339,32 +345,75 @@ function passFieldId(prefix, kind, index) {
     var base = kind === "travel"
         ? (index === 1 ? "travel-set" : "travel-" + index)
         : (index === 1 ? kind : kind + "-" + index);
-    return prefix ? "cfg-" + base : base;
+    return (prefix || "") + base;
 }
 
 function readLaps(prefix) {
     var count = passCount(prefix ? prefix + "passes" : "passes");
     var laps = [];
-    var i, forceEl, speedEl, travelEl, prev;
+    var i, forceEl, speedEl, travelEl, holderEl, offsetEl, prev;
     for (i = 1; i <= count; i++) {
         forceEl = document.getElementById(passFieldId(prefix, "force", i));
         speedEl = document.getElementById(passFieldId(prefix, "speed", i));
         travelEl = document.getElementById(passFieldId(prefix, "travel", i));
+        holderEl = document.getElementById(passFieldId(prefix, "holder", i));
+        offsetEl = document.getElementById(passFieldId(prefix, "offset", i));
+        prev = laps.length ? laps[laps.length - 1] : { force: "20", speed: "20", travel: "20", holder: "left", offset: "0.35" };
         if (!forceEl || !speedEl || !travelEl) {
-            prev = laps.length ? laps[laps.length - 1] : { force: "20", speed: "20", travel: "20" };
-            laps.push({ force: prev.force, speed: prev.speed, travel: prev.travel });
+            laps.push({ force: prev.force, speed: prev.speed, travel: prev.travel, holder: prev.holder, offset: prev.offset });
         } else {
             laps.push({
                 force: String(forceEl.value).replace(",", "."),
                 speed: String(speedEl.value).replace(",", "."),
-                travel: String(travelEl.value).replace(",", ".")
+                travel: String(travelEl.value).replace(",", "."),
+                holder: holderEl ? (holderEl.value === "right" ? "right" : "left") : prev.holder,
+                offset: offsetEl ? String(offsetEl.value).replace(",", ".") : prev.offset
             });
         }
     }
     return laps;
 }
 
+function angleIdForOffset(offsetId) {
+    if (offsetId === "cfg-offset") return "cfg-angle";
+    if (offsetId.indexOf("cfg-offset-") === 0) return "cfg-angle-" + offsetId.substring("cfg-offset-".length);
+    if (offsetId.indexOf("offset-") === 0) return "angle-" + offsetId.substring("offset-".length);
+    return "angle";
+}
+
+function offsetIdForAngle(angleId) {
+    if (angleId === "cfg-angle") return "cfg-offset";
+    if (angleId.indexOf("cfg-angle-") === 0) return "cfg-offset-" + angleId.substring("cfg-angle-".length);
+    if (angleId.indexOf("angle-") === 0) return "offset-" + angleId.substring("angle-".length);
+    return "offset";
+}
+
 function bindPassInput(input, kind) {
+    if (kind === "holder") {
+        input.addEventListener("change", function () {
+            scheduleColorApply();
+            markDirty();
+        });
+        return;
+    }
+    if (kind === "angle") {
+        input.addEventListener("change", function () {
+            applyAngle(input.id, offsetIdForAngle(input.id));
+            scheduleColorApply();
+            markDirty();
+        });
+        return;
+    }
+    if (kind === "offset") {
+        input.addEventListener("input", scheduleColorApply);
+        input.addEventListener("blur", function () {
+            var n = parseFloat(String(input.value).replace(",", "."));
+            if (!isNaN(n)) input.value = String(Math.round(n * 1000) / 1000);
+            syncAngleFrom(input.id, angleIdForOffset(input.id));
+            flushColorApply();
+        });
+        return;
+    }
     input.addEventListener("input", scheduleColorApply);
     input.addEventListener("blur", function () {
         var note = kind === "speed" ? fractionNote(input.id, "Speed") : (kind === "travel" ? fractionNote(input.id, "Travel speed") : "");
@@ -375,16 +424,62 @@ function bindPassInput(input, kind) {
     });
 }
 
+function passSelect(id, options, value) {
+    var select = document.createElement("select");
+    var i, option;
+    select.id = id;
+    select.className = "pass-field";
+    for (i = 0; i < options.length; i++) {
+        option = document.createElement("option");
+        option.value = options[i][0];
+        option.textContent = options[i][1];
+        select.appendChild(option);
+    }
+    select.value = value;
+    return select;
+}
+
 function passCard(prefix, index, lap) {
     var card = document.createElement("div");
     var title = document.createElement("div");
     var kinds = [["force", "Force"], ["speed", "Speed"], ["travel", "Travel speed"]];
-    var i, label, input, kind, fallback;
+    var i, label, input, kind, fallback, holder, offsetWrap, angle;
     card.className = "pass-card";
     title.className = "pass-title";
     title.textContent = "Pass " + index;
     card.appendChild(title);
-    fallback = lap || { force: "20", speed: "20", travel: "20" };
+    fallback = lap || { force: "20", speed: "20", travel: "20", holder: "left", offset: "0.35" };
+    label = document.createElement("label");
+    holder = passSelect(passFieldId(prefix, "holder", index), [["left", "Left"], ["right", "Right"]], fallback.holder === "right" ? "right" : "left");
+    label.setAttribute("for", holder.id);
+    label.textContent = "Holder";
+    card.appendChild(label);
+    card.appendChild(holder);
+    if (!prefix) bindPassInput(holder, "holder");
+    label = document.createElement("label");
+    label.textContent = "Offset";
+    offsetWrap = document.createElement("div");
+    offsetWrap.className = "pair";
+    angle = passSelect(passFieldId(prefix, "angle", index), [["", "°"], ["30", "30°"], ["45", "45°"], ["60", "60°"]], "");
+    angle.className = "angle pass-field";
+    input = document.createElement("input");
+    input.id = passFieldId(prefix, "offset", index);
+    input.className = "pass-field";
+    input.value = fallback.offset != null ? fallback.offset : "0.35";
+    label.setAttribute("for", input.id);
+    offsetWrap.appendChild(angle);
+    offsetWrap.appendChild(input);
+    card.appendChild(label);
+    card.appendChild(offsetWrap);
+    angle.addEventListener("change", function () {
+        applyAngle(angle.id, input.id);
+        if (!prefix) {
+            scheduleColorApply();
+            markDirty();
+        }
+    });
+    if (!prefix) bindPassInput(input, "offset");
+    angle.value = angleForOffset(input.value);
     for (i = 0; i < kinds.length; i++) {
         kind = kinds[i][0];
         label = document.createElement("label");
@@ -402,7 +497,7 @@ function passCard(prefix, index, lap) {
 }
 
 function renderPassRows(prefix) {
-    var box = document.getElementById(prefix ? "cfg-pass-rows" : "pass-rows");
+    var box = document.getElementById(prefix ? prefix + "pass-rows" : "pass-rows");
     if (!box) return;
     var count = passCount(prefix ? prefix + "passes" : "passes");
     var kept = readLaps(prefix);
@@ -412,7 +507,7 @@ function renderPassRows(prefix) {
 }
 
 function applyLaps(list, prefix) {
-    var passesId = prefix ? "cfg-passes" : "passes";
+    var passesId = prefix ? prefix + "passes" : "passes";
     var i, lap;
     if (!list || !list.length) {
         renderPassRows(prefix);
@@ -422,6 +517,13 @@ function applyLaps(list, prefix) {
     document.getElementById(passFieldId(prefix, "force", 1)).value = list[0].force;
     document.getElementById(passFieldId(prefix, "speed", 1)).value = list[0].speed;
     document.getElementById(passFieldId(prefix, "travel", 1)).value = list[0].travel;
+    if (document.getElementById(passFieldId(prefix, "holder", 1)) && list[0].holder) {
+        document.getElementById(passFieldId(prefix, "holder", 1)).value = list[0].holder === "right" ? "right" : "left";
+    }
+    if (document.getElementById(passFieldId(prefix, "offset", 1)) && list[0].offset != null) {
+        document.getElementById(passFieldId(prefix, "offset", 1)).value = list[0].offset;
+        syncAngleFrom(passFieldId(prefix, "offset", 1), passFieldId(prefix, "angle", 1));
+    }
     renderPassRows(prefix);
     for (i = 1; i < list.length; i++) {
         lap = list[i];
@@ -429,6 +531,13 @@ function applyLaps(list, prefix) {
             document.getElementById(passFieldId(prefix, "force", i + 1)).value = lap.force;
             document.getElementById(passFieldId(prefix, "speed", i + 1)).value = lap.speed;
             document.getElementById(passFieldId(prefix, "travel", i + 1)).value = lap.travel;
+            if (document.getElementById(passFieldId(prefix, "holder", i + 1))) {
+                document.getElementById(passFieldId(prefix, "holder", i + 1)).value = lap.holder === "right" ? "right" : "left";
+            }
+            if (document.getElementById(passFieldId(prefix, "offset", i + 1))) {
+                document.getElementById(passFieldId(prefix, "offset", i + 1)).value = lap.offset != null ? lap.offset : "";
+                syncAngleFrom(passFieldId(prefix, "offset", i + 1), passFieldId(prefix, "angle", i + 1));
+            }
         }
     }
 }
@@ -437,10 +546,13 @@ function roundLap(lap) {
     var force = Math.round(parseFloat(lap.force));
     var speed = Math.round(parseFloat(lap.speed));
     var travel = Math.round(parseFloat(lap.travel));
+    var offset = parseFloat(String(lap.offset == null ? "" : lap.offset).replace(",", "."));
     return {
         force: isNaN(force) ? 20 : force,
         speed: isNaN(speed) ? 20 : speed,
-        travel: isNaN(travel) ? 20 : travel
+        travel: isNaN(travel) ? 20 : travel,
+        holder: lap.holder === "right" ? "right" : "left",
+        offset: isNaN(offset) ? 0.35 : Math.round(offset * 1000) / 1000
     };
 }
 
@@ -453,12 +565,21 @@ function lapsFromColor(color) {
     else source = null;
     for (i = 0; i < count; i++) {
         if (source) {
-            laps.push(source[Math.min(i, source.length - 1)]);
+            var item = source[Math.min(i, source.length - 1)] || {};
+            laps.push({
+                force: item.force,
+                speed: item.speed,
+                travel: item.travel,
+                holder: item.holder === "right" || item.holder === "left" ? item.holder : color.holder,
+                offset: item.offset != null && item.offset !== "" ? item.offset : color.offset
+            });
         } else {
             laps.push({
                 force: color.forces && color.forces.length > i && color.forces[i] != null ? color.forces[i] : color.force,
                 speed: color.speeds && color.speeds.length > i && color.speeds[i] != null ? color.speeds[i] : color.speed,
-                travel: color.travels && color.travels.length > i && color.travels[i] != null ? color.travels[i] : color.travel
+                travel: color.travels && color.travels.length > i && color.travels[i] != null ? color.travels[i] : color.travel,
+                holder: color.holders && color.holders.length > i && color.holders[i] ? color.holders[i] : color.holder,
+                offset: color.offsets && color.offsets.length > i && color.offsets[i] != null ? color.offsets[i] : color.offset
             });
         }
     }
@@ -467,7 +588,7 @@ function lapsFromColor(color) {
 
 function lapSpec(laps) {
     return lapRuns(laps).map(function (run) {
-        return run.force + ":" + run.speed + ":" + run.travel + " x" + run.count;
+        return run.force + ":" + run.speed + ":" + run.travel + ":" + (run.holder === "right" ? "right" : "left") + ":" + formatOffset(run.offset) + " x" + run.count;
     }).join(", ");
 }
 
@@ -476,11 +597,19 @@ function parseLapSpec(text) {
     var laps = [];
     var i, match, count, k;
     for (i = 0; i < parts.length; i++) {
-        match = parts[i].match(/(\d+(?:[.,]\d+)?)\s*:\s*(\d+(?:[.,]\d+)?)\s*:\s*(\d+(?:[.,]\d+)?)(?:\s*x\s*(\d+))?/);
+        match = parts[i].match(/(\d+(?:[.,]\d+)?)\s*:\s*(\d+(?:[.,]\d+)?)\s*:\s*(\d+(?:[.,]\d+)?)(?::(left|right)\s*:\s*(\d+(?:[.,]\d+)?))?(?:\s*x\s*(\d+))?/i);
         if (!match) continue;
-        count = match[4] ? parseInt(match[4], 10) : 1;
+        count = match[6] ? parseInt(match[6], 10) : 1;
         if (isNaN(count) || count < 1) count = 1;
-        for (k = 0; k < count; k++) laps.push({ force: match[1], speed: match[2], travel: match[3] });
+        for (k = 0; k < count; k++) {
+            laps.push({
+                force: match[1],
+                speed: match[2],
+                travel: match[3],
+                holder: match[4] ? String(match[4]).toLowerCase() : "",
+                offset: match[5] != null ? match[5] : ""
+            });
+        }
     }
     return laps;
 }
@@ -491,8 +620,8 @@ function lapRuns(laps) {
     for (i = 0; i < laps.length; i++) {
         lap = roundLap(laps[i]);
         last = runs[runs.length - 1];
-        if (last && last.force === lap.force && last.speed === lap.speed && last.travel === lap.travel) last.count += 1;
-        else runs.push({ force: lap.force, speed: lap.speed, travel: lap.travel, count: 1 });
+        if (last && last.force === lap.force && last.speed === lap.speed && last.travel === lap.travel && last.holder === lap.holder && last.offset === lap.offset) last.count += 1;
+        else runs.push({ force: lap.force, speed: lap.speed, travel: lap.travel, holder: lap.holder, offset: lap.offset, count: 1 });
     }
     return runs;
 }
@@ -506,15 +635,20 @@ function applyAngle(angleId, offsetId) {
     if (ANGLE_OFFSET[picked]) document.getElementById(offsetId).value = ANGLE_OFFSET[picked];
 }
 
+function angleForOffset(value) {
+    var n = parseFloat(String(value == null ? "" : value).replace(",", "."));
+    if (isNaN(n)) return "";
+    if (Math.abs(n - 0.25) < 0.0001) return "30";
+    if (Math.abs(n - 0.30) < 0.0001) return "45";
+    if (Math.abs(n - 0.40) < 0.0001) return "60";
+    return "";
+}
+
 function syncAngleFrom(offsetId, angleId) {
-    var n = parseFloat(String(document.getElementById(offsetId).value).replace(",", "."));
-    var picked = "";
-    if (!isNaN(n)) {
-        if (Math.abs(n - 0.25) < 0.0001) picked = "30";
-        else if (Math.abs(n - 0.30) < 0.0001) picked = "45";
-        else if (Math.abs(n - 0.40) < 0.0001) picked = "60";
-    }
-    document.getElementById(angleId).value = picked;
+    var offsetEl = document.getElementById(offsetId);
+    var angleEl = document.getElementById(angleId);
+    if (!offsetEl || !angleEl) return;
+    angleEl.value = angleForOffset(offsetEl.value);
 }
 
 function copyEditor(toWorking) {
@@ -622,6 +756,10 @@ function fillColorFields(values, prefix) {
                 travel: travel != null ? travel : 20
             });
         }
+    }
+    for (i = 0; i < laps.length; i++) {
+        if (laps[i].holder !== "left" && laps[i].holder !== "right") laps[i].holder = holder === "right" ? "right" : "left";
+        if (laps[i].offset == null || laps[i].offset === "") laps[i].offset = offset != null ? offset : 0.35;
     }
     applyLaps(laps, prefix);
     document.getElementById(modeId).value = mode === "pen" || mode === "fold" ? mode : "cut";
@@ -906,6 +1044,8 @@ function mergeFound(found) {
             if (found[i].forces) color.forces = found[i].forces;
             if (found[i].speeds) color.speeds = found[i].speeds;
             if (found[i].travels) color.travels = found[i].travels;
+            if (found[i].holders) color.holders = found[i].holders;
+            if (found[i].offsets) color.offsets = found[i].offsets;
             color.laps = null;
             if (found[i].stay === true || found[i].stay === false) color.stay = found[i].stay;
         }
@@ -933,6 +1073,8 @@ function readFields(forceWrite) {
     color.forces = laps.map(function (lap) { return lap.force; });
     color.speeds = laps.map(function (lap) { return lap.speed; });
     color.travels = laps.map(function (lap) { return lap.travel; });
+    color.holders = laps.map(function (lap) { return lap.holder; });
+    color.offsets = laps.map(function (lap) { return lap.offset; });
     color.angle = document.getElementById("angle").value;
     color.depth = numberValue("depth", color.depth);
     color.offset = offsetText("offset");
@@ -982,16 +1124,32 @@ function renderList() {
 }
 
 function qualifiedLayerName(color) {
-    var runs = lapRuns(lapsFromColor(color));
+    var laps = lapsFromColor(color);
+    var runs = lapRuns(laps);
     var side = color.holder === "right" ? "Right" : "Left";
-    var body = runs.map(function (run) {
-        return "F" + run.force + " S" + run.speed + " T" + run.travel + " x" + run.count;
-    }).join(" ")
-        + " O" + formatOffset(color.offset) + " D" + formatOffset(color.depth)
-        + " Z" + (color.stay === false ? "0" : "1");
-    if (color.mode === "pen") return side + " Stift " + body;
-    if (color.mode === "fold") return side + " Falz " + body;
-    return side + " " + body;
+    var varied = false;
+    var i, first, lap, body;
+    if (laps.length) {
+        first = roundLap(laps[0]);
+        side = first.holder === "right" ? "Right" : "Left";
+        for (i = 1; i < laps.length; i++) {
+            lap = roundLap(laps[i]);
+            if (lap.holder !== first.holder || lap.offset !== first.offset) varied = true;
+        }
+    }
+    if (varied) {
+        body = runs.map(function (run) {
+            return (run.holder === "right" ? "Right" : "Left") + " F" + run.force + " S" + run.speed + " T" + run.travel + " O" + formatOffset(run.offset) + " x" + run.count;
+        }).join(" ");
+    } else {
+        body = runs.map(function (run) {
+            return "F" + run.force + " S" + run.speed + " T" + run.travel + " x" + run.count;
+        }).join(" ") + " O" + formatOffset(color.offset);
+    }
+    body += " D" + formatOffset(color.depth) + " Z" + (color.stay === false ? "0" : "1");
+    if (color.mode === "pen") return varied ? "Stift " + body : side + " Stift " + body;
+    if (color.mode === "fold") return varied ? "Falz " + body : side + " Falz " + body;
+    return varied ? body : side + " " + body;
 }
 
 function formatOffset(value) {
@@ -1078,21 +1236,57 @@ function cardArgs() {
         if (gapStep === 0) gapStep = 0.1;
         result.push("--dashed", "--gap-min", String(gapMin), "--gap-max", String(gapMax), "--gap-step", String(gapStep));
     }
+    if (document.getElementById("square-recipe-on").checked) {
+        var laps = readLaps("sq-").map(roundLap);
+        var encoded = [];
+        var n;
+        for (n = 0; n < laps.length; n++) {
+            encoded.push([laps[n].force, laps[n].speed, laps[n].travel, laps[n].holder, laps[n].offset].join(","));
+        }
+        result.push("--recipe", encoded.join(";"));
+    }
     return result;
 }
 
 function syncSquareDash() {
     var box = document.getElementById("square-dashed");
     var gap = document.getElementById("square-gap");
+    var recipeOn = document.getElementById("square-recipe-on");
+    var recipe = document.getElementById("square-recipe");
     if (!box || !gap) return;
-    var on = box.checked;
-    var locked = ["force-max", "force-step", "speed-max", "speed-step", "pass-max", "pass-step", "y-axis"];
+    var dashed = box.checked;
+    var own = recipeOn && recipeOn.checked;
+    var locked = ["force-max", "force-step", "speed-max", "speed-step", "pass-min", "pass-max", "pass-step", "y-axis"];
     var i, field;
-    gap.className = on ? "range" : "range hidden";
+    gap.className = dashed ? "range" : "range hidden";
+    if (recipe) recipe.className = own ? "square-recipe" : "square-recipe hidden";
     for (i = 0; i < locked.length; i++) {
         field = document.getElementById(locked[i]);
-        if (field) field.disabled = on;
+        if (field) field.disabled = dashed || own;
     }
+    field = document.getElementById("force-min");
+    if (field) field.disabled = own;
+    field = document.getElementById("speed-min");
+    if (field) field.disabled = own;
+    if (own) renderPassRows("sq-");
+}
+
+var squarePassesSeeded = false;
+
+function seedSquarePasses() {
+    renderPassRows("sq-");
+    if (squarePassesSeeded) return;
+    squarePassesSeeded = true;
+    var force2 = document.getElementById("sq-force-2");
+    var speed2 = document.getElementById("sq-speed-2");
+    var holder3 = document.getElementById("sq-holder-3");
+    var force3 = document.getElementById("sq-force-3");
+    var speed3 = document.getElementById("sq-speed-3");
+    if (force2) force2.value = "8";
+    if (speed2) speed2.value = "1";
+    if (holder3) holder3.value = "right";
+    if (force3) force3.value = "13";
+    if (speed3) speed3.value = "1";
 }
 
 function startSquares() {
@@ -2215,6 +2409,11 @@ document.getElementById("square-close").addEventListener("click", function () {
 });
 document.getElementById("square-draw").addEventListener("click", startSquares);
 document.getElementById("square-dashed").addEventListener("change", syncSquareDash);
+document.getElementById("square-recipe-on").addEventListener("change", syncSquareDash);
+document.getElementById("sq-passes").addEventListener("input", function () { renderPassRows("sq-"); });
+document.getElementById("sq-angle").addEventListener("change", function () { applyAngle("sq-angle", "sq-offset"); });
+document.getElementById("sq-offset").addEventListener("change", function () { syncAngleFrom("sq-offset", "sq-angle"); });
+seedSquarePasses();
 syncSquareDash();
 document.getElementById("settings").addEventListener("click", function () {
     openSheet("settings-sheet");

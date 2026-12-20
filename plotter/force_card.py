@@ -391,23 +391,65 @@ def rgb_for(force, speed, passes, forces=None, speeds=None, pass_values=None):
     ]
 
 
+def parse_recipe(text):
+    """`force,speed,travel,holder,offset` laps separated by semicolons."""
+    laps = []
+    if not text:
+        return laps
+    for part in str(text).split(";"):
+        bits = [bit.strip() for bit in part.split(",")]
+        if len(bits) < 3 or not bits[0]:
+            continue
+        holder = bits[3].lower() if len(bits) > 3 and bits[3] else "left"
+        if holder not in ("left", "right"):
+            holder = "left"
+        offset = float(bits[4]) if len(bits) > 4 and bits[4] else 0.35
+        laps.append({
+            "force": int(round(float(bits[0]))),
+            "speed": int(round(float(bits[1]))),
+            "travel": int(round(float(bits[2]))),
+            "holder": holder,
+            "offset": offset,
+        })
+    return laps
+
+
+def _recipe_layer(recipe):
+    parts = []
+    for lap in recipe:
+        side = "Right" if lap["holder"] == "right" else "Left"
+        parts.append("%s F%d S%d T%d O%s x1" % (
+            side, lap["force"], lap["speed"], lap["travel"], _offset_label(lap["offset"])
+        ))
+    return " ".join(parts)
+
+
+def _recipe_caption(recipe):
+    return "x".join(str(lap["force"]) for lap in recipe)
+
+
 def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
                      force_step=1, speed_min=10, speed_max=50, speed_step=10,
                      pass_min=1, pass_max=3, pass_step=1, travel=TRAVEL,
                      overcut=0, y_axis="force", steg=0, pen_speed=20,
                      pen_holder="right", offset=0.35, titles=True,
                      square_mm=SQUARE_MM, dashed=False, gap_min=0.1, gap_max=1.0,
-                     gap_step=0.1):
+                     gap_step=0.1, recipe=None):
     forces = series(force_min, force_max, force_step)
     speeds = series(speed_min, speed_max, speed_step)
     pass_values = series(pass_min, pass_max, pass_step)
     dash_values = None
+    recipe = list(recipe or [])
     if dashed:
         # One force, one speed and one pass count. The columns are the gaps.
         dash_values = float_series(gap_min, gap_max, gap_step)
         forces = [forces[0]]
         speeds = [speeds[0]]
         pass_values = [pass_values[0]]
+    if recipe:
+        forces = [recipe[0]["force"]]
+        speeds = [recipe[0]["speed"]]
+        pass_values = [len(recipe)]
     if y_axis != "speed":
         y_axis = "force"
     pen_holder = "left" if pen_holder == "left" else "right"
@@ -428,7 +470,7 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
     grid_w = len(x_values) * square_mm + max(len(x_values) - 1, 0) * gap
     grid_h = len(y_values) * square_mm + max(len(y_values) - 1, 0) * gap
     letter_w = text_width("K", AXIS_MM)
-    if dash_values is not None:
+    if dash_values is not None or recipe:
         left_pad = side_clear
     else:
         left_pad = max(text_width(str(value), DIGIT_MM) for value in y_values) + letter_w + 2.5 + side_clear
@@ -439,7 +481,7 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
         area_gap += 2.0 * overlap + 1.0 - (above + area_gap)
     stack_h = len(pass_values) * block_h + max(len(pass_values) - 1, 0) * area_gap
     title_gap = 2.0
-    title_h = AXIS_MM + title_gap if titles and dash_values is None else 0
+    title_h = AXIS_MM + title_gap if titles and dash_values is None and not recipe else 0
     total_w = left_pad + grid_w
     total_h = stack_h + title_h
     margin = 12.0 + overlap
@@ -458,7 +500,7 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
             square_y = block_bottom + (len(y_values) - 1 - row) * (square_mm + gap)
             if row == 0:
                 top_square_y = square_y
-            if dash_values is None:
+            if dash_values is None and not recipe:
                 row_text = str(y_value)
                 row_label = ("F" if y_axis == "force" else "S") + row_text
                 label_w = text_width(row_text, DIGIT_MM)
@@ -492,8 +534,9 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
                     cut_offset,
                     square_mm,
                     dash_gap,
+                    recipe,
                 ))
-                if row == 0:
+                if row == 0 and not recipe:
                     if dash_values is not None:
                         col_text = format_gap(x_value)
                         col_label = col_text
@@ -505,11 +548,11 @@ def build_force_card(pen_force=20, force_min=FORCE_MIN, force_max=FORCE_MAX,
                     col_y = square_y + square_mm + label_clear
                     for stroke in text_strokes(col_text, DIGIT_MM, col_x, col_y):
                         pens.append(_pen(stroke, pen_force, pen_speed, travel, col_label, pen_holder))
-        head = "%dx" % passes
+        head = _recipe_caption(recipe) if recipe else "%dx" % passes
         head_y = top_square_y + square_mm + label_clear + DIGIT_MM + 1.5
         for stroke in text_strokes(head, HEAD_MM, squares_x, head_y):
             pens.append(_pen(stroke, pen_force, pen_speed, travel, head, pen_holder))
-    if titles and dash_values is None:
+    if titles and dash_values is None and not recipe:
         across = "Speed" if y_axis == "force" else "Kraft"
         down = "Kraft" if y_axis == "force" else "Speed"
         across_w = text_width(across, AXIS_MM)
@@ -602,7 +645,7 @@ def _offset_label(mm):
 
 
 def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="left", offset=0.35,
-         square_mm=SQUARE_MM, dash_gap=None):
+         square_mm=SQUARE_MM, dash_gap=None, recipe=None):
     holder = "right" if holder == "right" else "left"
     side = "Right" if holder == "right" else "Left"
     common = {
@@ -619,6 +662,20 @@ def _cut(x, y, force, speed, passes, travel, rgb, overcut=0, steg=0, holder="lef
         ),
         "blade_offset_mm": float(offset),
     }
+    if recipe:
+        common["passes"] = len(recipe)
+        common["force"] = recipe[0]["force"]
+        common["cut_speed"] = recipe[0]["speed"]
+        common["travel_speed"] = recipe[0]["travel"]
+        common["holder"] = recipe[0]["holder"]
+        common["blade_offset_mm"] = float(recipe[0]["offset"])
+        common["forces"] = [lap["force"] for lap in recipe]
+        common["speeds"] = [lap["speed"] for lap in recipe]
+        common["travels"] = [lap["travel"] for lap in recipe]
+        common["holders"] = [lap["holder"] for lap in recipe]
+        common["offsets"] = [float(lap["offset"]) for lap in recipe]
+        common["layer"] = _recipe_layer(recipe)
+        common["label"] = _recipe_caption(recipe)
     side = max(float(square_mm), 1.0)
     span = max(float(overcut), 0.0)
     gap = max(float(steg), 0.0)
