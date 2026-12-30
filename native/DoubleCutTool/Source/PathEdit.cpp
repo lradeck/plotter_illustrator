@@ -3,7 +3,10 @@
 #include "ToolSettings.h"
 #include "DoubleCutToolSuites.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -955,6 +958,265 @@ int AnchorOrNew(PathPick& pick, const AIRealPoint& at)
 	return -1;
 }
 
+const AIReal kDashMin = 0.15;
+
+AIReal ChainLength(const std::vector<AIPathSegment>& pts)
+{
+	AIReal total = 0;
+	for (size_t i = 0; i + 1 < pts.size(); ++i) total += CurveLength(pts[i], pts[i + 1]);
+	return total;
+}
+
+std::vector<AIPathSegment> OpenChain(const Segs& segs)
+{
+	std::vector<AIPathSegment> pts = segs.pts;
+	if (segs.closed && !pts.empty()) pts.push_back(pts.front());
+	return pts;
+}
+
+int IndexAtLength(const std::vector<AIPathSegment>& pts, AIReal dist)
+{
+	if (pts.size() < 2) return -1;
+	if (dist <= kDashMin) return 0;
+	AIReal acc = 0;
+	for (size_t i = 0; i + 1 < pts.size(); ++i) {
+		AIReal seg = CurveLength(pts[i], pts[i + 1]);
+		if (acc + seg >= dist - kDashMin) {
+			if (dist >= acc + seg - kDashMin) return (int)i + 1;
+			if (dist <= acc + kDashMin) return (int)i;
+			return -1;
+		}
+		acc += seg;
+	}
+	return (int)pts.size() - 1;
+}
+
+int EnsureAtLength(std::vector<AIPathSegment>& pts, AIReal dist)
+{
+	int existing = IndexAtLength(pts, dist);
+	if (existing >= 0) return existing;
+	AIReal acc = 0;
+	for (size_t i = 0; i + 1 < pts.size(); ++i) {
+		AIReal seg = CurveLength(pts[i], pts[i + 1]);
+		if (seg < 0.001) continue;
+		if (acc + seg < dist - 0.001) {
+			acc += seg;
+			continue;
+		}
+		AIReal local = dist - acc;
+		if (local <= kDashMin) return (int)i;
+		if (local >= seg - kDashMin) return (int)i + 1;
+		AIReal t = local / seg;
+		AIReal solved = t;
+		AIRealBezier bez = BezierOf(pts[i], pts[i + 1]);
+		if (sAIRealBezier->TAtLength(&bez, local, seg, (AIReal)0.01, &solved) == kNoErr) t = solved;
+		if (t <= 0.001) return (int)i;
+		if (t >= 0.999) return (int)i + 1;
+		AIRealBezier left, right;
+		sAIRealBezier->Divide(&bez, t, &left, &right);
+		pts[i].out = left.p1;
+		AIPathSegment mid = Straight(left.p3);
+		mid.in = left.p2;
+		mid.out = right.p1;
+		pts[i + 1].in = right.p2;
+		pts.insert(pts.begin() + (int)i + 1, mid);
+		return (int)i + 1;
+	}
+	return (int)pts.size() - 1;
+}
+
+std::vector<AIPathSegment> ExcerptChain(const std::vector<AIPathSegment>& open, AIReal from, AIReal to)
+{
+	std::vector<AIPathSegment> out;
+	if (to - from < kDashMin || open.size() < 2) return out;
+	std::vector<AIPathSegment> pts = open;
+	AIReal len = ChainLength(pts);
+	if (from < 0) from = 0;
+	if (to > len) to = len;
+	if (to - from < kDashMin) return out;
+	EnsureAtLength(pts, to);
+	EnsureAtLength(pts, from);
+	int iFrom = IndexAtLength(pts, from);
+	int iTo = IndexAtLength(pts, to);
+	if (iFrom < 0 || iTo <= iFrom) return out;
+	for (int i = iFrom; i <= iTo; ++i) out.push_back(pts[i]);
+	if (out.size() < 2) return std::vector<AIPathSegment>();
+	out.front().in = out.front().p;
+	out.back().out = out.back().p;
+	return out;
+}
+
+struct DashSpan {
+	AIReal from;
+	AIReal to;
+};
+
+AIReal GapAlong(AIReal distFromCenter, AIReal inner, AIReal half, AIReal minGap, AIReal maxGap)
+{
+	AIReal span = half - inner;
+	if (span < 0.01) return maxGap;
+	AIReal u = (distFromCenter - inner) / span;
+	if (u < 0) u = 0;
+	if (u > 1) u = 1;
+	return minGap + (maxGap - minGap) * u;
+}
+
+void AddSpan(std::vector<DashSpan>& spans, AIReal from, AIReal to)
+{
+	if (to < from) {
+		AIReal swap = from;
+		from = to;
+		to = swap;
+	}
+	if (to - from < kDashMin) return;
+	DashSpan span;
+	span.from = from;
+	span.to = to;
+	spans.push_back(span);
+}
+
+void WalkDashSide(std::vector<DashSpan>& spans, AIReal start, AIReal end, AIReal center, AIReal inner, AIReal half, AIReal dashLen, AIReal minGap, AIReal maxGap, bool towardEnd, bool startWithGap)
+{
+	AIReal pos = start;
+	int last = -1;
+	bool needGap = startWithGap;
+	for (int guard = 0; guard < 4000; ++guard) {
+		AIReal remain = towardEnd ? end - pos : pos - end;
+		if (remain <= kDashMin) break;
+		AIReal dashStart = pos;
+		if (needGap) {
+			AIReal here = pos - center;
+			if (here < 0) here = -here;
+			AIReal gap = GapAlong(here, inner, half, minGap, maxGap);
+			if (remain <= gap + dashLen * 0.5) {
+				if (last >= 0) {
+					if (towardEnd) spans[last].to = end;
+					else spans[last].from = end;
+				}
+				else AddSpan(spans, towardEnd ? pos : end, towardEnd ? end : pos);
+				break;
+			}
+			dashStart = towardEnd ? pos + gap : pos - gap;
+		}
+		needGap = true;
+		AIReal dashEnd = towardEnd ? dashStart + dashLen : dashStart - dashLen;
+		if (towardEnd) {
+			if (dashEnd > end) dashEnd = end;
+			else {
+				AIReal nextAt = dashEnd - center;
+				if (nextAt < 0) nextAt = -nextAt;
+				AIReal nextGap = GapAlong(nextAt, inner, half, minGap, maxGap);
+				if (end - dashEnd < nextGap + dashLen * 0.5) dashEnd = end;
+			}
+		}
+		else {
+			if (dashEnd < end) dashEnd = end;
+			else {
+				AIReal nextAt = dashEnd - center;
+				if (nextAt < 0) nextAt = -nextAt;
+				AIReal nextGap = GapAlong(nextAt, inner, half, minGap, maxGap);
+				if (dashEnd - end < nextGap + dashLen * 0.5) dashEnd = end;
+			}
+		}
+		size_t before = spans.size();
+		if (towardEnd) AddSpan(spans, dashStart, dashEnd);
+		else AddSpan(spans, dashEnd, dashStart);
+		if (spans.size() > before) last = (int)spans.size() - 1;
+		pos = dashEnd;
+		if (towardEnd && pos >= end - kDashMin) break;
+		if (!towardEnd && pos <= end + kDashMin) break;
+	}
+}
+
+bool BuildDashSpans(AIReal length, bool closed, AIReal dashLen, AIReal minGap, AIReal maxGap, AIReal solidPct, bool reverse, std::vector<DashSpan>& spans)
+{
+	spans.clear();
+	if (maxGap < minGap) {
+		AIReal swap = minGap;
+		minGap = maxGap;
+		maxGap = swap;
+	}
+	AIReal centerGap = reverse ? maxGap : minGap;
+	if (length < dashLen + centerGap) return false;
+	if (solidPct < 0) solidPct = 0;
+	if (solidPct > 100) solidPct = 100;
+	AIReal center = length * 0.5;
+	AIReal half = center;
+	AIReal leftLimit = 0;
+	AIReal rightLimit = length;
+	AIReal solid = length * solidPct / 100.0;
+	AIReal endSolid = 0;
+	if (reverse && solid >= kDashMin) endSolid = solid * 0.5;
+	if (closed) {
+		AIReal seamGap = reverse ? minGap : maxGap;
+		AIReal seam = endSolid + seamGap * 0.5;
+		if (seam * 2 >= length - dashLen) return false;
+		leftLimit = seam;
+		rightLimit = length - seam;
+		if (endSolid >= kDashMin) {
+			AddSpan(spans, 0, endSolid);
+			AddSpan(spans, length - endSolid, length);
+		}
+	}
+	else if (endSolid >= kDashMin) {
+		if (endSolid * 2 + minGap * 2 + dashLen >= length) return false;
+		AddSpan(spans, 0, endSolid);
+		AddSpan(spans, length - endSolid, length);
+		leftLimit = endSolid + minGap;
+		rightLimit = length - endSolid - minGap;
+	}
+	AIReal leftInner = center;
+	AIReal rightInner = center;
+	AIReal inner = 0;
+	bool middleSolid = !reverse && solid >= kDashMin;
+	if (middleSolid) {
+		leftInner = center - solid * 0.5;
+		rightInner = center + solid * 0.5;
+		if (leftInner < leftLimit) leftInner = leftLimit;
+		if (rightInner > rightLimit) rightInner = rightLimit;
+		AddSpan(spans, leftInner, rightInner);
+		inner = solid * 0.5;
+	}
+	else {
+		leftInner = center - centerGap * 0.5;
+		rightInner = center + centerGap * 0.5;
+		inner = centerGap * 0.5;
+	}
+	if (leftInner < leftLimit) leftInner = leftLimit;
+	if (rightInner > rightLimit) rightInner = rightLimit;
+	AIReal gapNear = reverse ? maxGap : minGap;
+	AIReal gapFar = reverse ? minGap : maxGap;
+	WalkDashSide(spans, leftInner, leftLimit, center, inner, half, dashLen, gapNear, gapFar, false, middleSolid);
+	WalkDashSide(spans, rightInner, rightLimit, center, inner, half, dashLen, gapNear, gapFar, true, middleSolid);
+	std::sort(spans.begin(), spans.end(), [](const DashSpan& a, const DashSpan& b) { return a.from < b.from; });
+	return spans.size() >= 2;
+}
+
+ASErr ReplaceWithMany(AIArtHandle path, const std::vector<Segs>& pieces, const char* undo)
+{
+	if (pieces.size() < 2) return kNoErr;
+	std::vector<AIArtHandle> made;
+	for (size_t i = 0; i < pieces.size(); ++i) {
+		AIArtHandle copy = NULL;
+		ASErr err = sAIArt->DuplicateArt(path, kPlaceAbove, path, &copy);
+		if (err) {
+			for (size_t k = 0; k < made.size(); ++k) sAIArt->DisposeArt(made[k]);
+			return err;
+		}
+		err = WriteSegs(copy, pieces[i]);
+		if (err) {
+			sAIArt->DisposeArt(copy);
+			for (size_t k = 0; k < made.size(); ++k) sAIArt->DisposeArt(made[k]);
+			return err;
+		}
+		made.push_back(copy);
+	}
+	sAIArt->DisposeArt(path);
+	for (size_t i = 0; i < made.size(); ++i) SelectArt(made[i]);
+	MarkUndo(undo);
+	return kNoErr;
+}
+
 } // namespace
 
 AIRealPoint SnapCursor(const AIRealPoint& cursor, const AIEvent* event)
@@ -1222,4 +1484,326 @@ ASErr ReverseClickedPath(const AIRealPoint& cursor, const AIEvent* event)
 	ai::UnicodeString redo("Redo Pfadrichtung umkehren");
 	sAIUndo->SetUndoTextUS(undo, redo);
 	return kNoErr;
+}
+
+ASErr ApplyGapDash(const AIRealPoint& cursor, const AIEvent* event)
+{
+	PathPick pick;
+	AIRealPoint aim = cursor;
+	if (!PickPath(cursor, pick, true)) {
+		aim = SnapCursor(cursor, event);
+		if (!PickPath(aim, pick, true)) return kNoErr;
+	}
+	std::vector<AIPathSegment> open = OpenChain(pick.segs);
+	AIReal length = ChainLength(open);
+	ToolSettings cfg = LoadToolSettings();
+	std::vector<DashSpan> spans;
+	if (!BuildDashSpans(length, pick.segs.closed, (AIReal)cfg.dashPt, (AIReal)cfg.gapMinPt, (AIReal)cfg.gapMaxPt, (AIReal)cfg.solidPct, cfg.gapReverse, spans))
+		return kNoErr;
+	std::vector<Segs> pieces;
+	for (size_t i = 0; i < spans.size(); ++i) {
+		Segs piece;
+		piece.closed = false;
+		piece.pts = ExcerptChain(open, spans[i].from, spans[i].to);
+		if (piece.pts.size() >= 2) pieces.push_back(piece);
+	}
+	if (pieces.size() < 2) return kNoErr;
+	return ReplaceWithMany(pick.path, pieces, "Gap Dash");
+}
+
+bool ParseForces(const char* text, std::vector<int>& forces)
+{
+	forces.clear();
+	if (!text) return false;
+	const char* p = text;
+	while (*p) {
+		while (*p && (*p < '0' || *p > '9')) ++p;
+		if (!*p) break;
+		int value = 0;
+		while (*p >= '0' && *p <= '9') {
+			value = value * 10 + (*p - '0');
+			++p;
+		}
+		if (value > 0) forces.push_back(value);
+	}
+	return !forces.empty();
+}
+
+std::string RecipeName(const std::vector<int>& forces, int speed)
+{
+	std::string name;
+	char part[64];
+	for (size_t i = 0; i < forces.size(); ++i) {
+		sprintf_s(part, "Left F%d S%d T200 O0.4 x1", forces[i], speed);
+		if (!name.empty()) name += " ";
+		name += part;
+	}
+	name += " D9 Z1";
+	return name;
+}
+
+AIRealPoint BezAt(const AIRealBezier& bez, AIReal t)
+{
+	AIReal u = 1 - t;
+	AIRealPoint p;
+	p.h = u * u * u * bez.p0.h + 3 * u * u * t * bez.p1.h + 3 * u * t * t * bez.p2.h + t * t * t * bez.p3.h;
+	p.v = u * u * u * bez.p0.v + 3 * u * u * t * bez.p1.v + 3 * u * t * t * bez.p2.v + t * t * t * bez.p3.v;
+	return p;
+}
+
+AIRealPoint BezDir(const AIRealBezier& bez, AIReal t)
+{
+	AIReal u = 1 - t;
+	AIRealPoint p;
+	p.h = 3 * u * u * (bez.p1.h - bez.p0.h) + 6 * u * t * (bez.p2.h - bez.p1.h) + 3 * t * t * (bez.p3.h - bez.p2.h);
+	p.v = 3 * u * u * (bez.p1.v - bez.p0.v) + 6 * u * t * (bez.p2.v - bez.p1.v) + 3 * t * t * (bez.p3.v - bez.p2.v);
+	return p;
+}
+
+bool SampleChain(const std::vector<AIPathSegment>& open, AIReal dist, AIRealPoint& point, AIRealPoint& dir)
+{
+	AIReal acc = 0;
+	for (size_t i = 0; i + 1 < open.size(); ++i) {
+		AIReal seg = CurveLength(open[i], open[i + 1]);
+		if (seg < 0.001) continue;
+		if (acc + seg < dist && i + 2 < open.size()) {
+			acc += seg;
+			continue;
+		}
+		AIReal local = dist - acc;
+		if (local < 0) local = 0;
+		if (local > seg) local = seg;
+		AIRealBezier bez = BezierOf(open[i], open[i + 1]);
+		AIReal t = seg > 0.001 ? local / seg : 0;
+		AIReal solved = t;
+		if (sAIRealBezier->TAtLength(&bez, local, seg, (AIReal)0.01, &solved) == kNoErr) t = solved;
+		if (t < 0) t = 0;
+		if (t > 1) t = 1;
+		point = BezAt(bez, t);
+		dir = BezDir(bez, t);
+		if (LengthPoint(dir) < 0.001) dir = SubPoint(open[i + 1].p, open[i].p);
+		return true;
+	}
+	return false;
+}
+
+struct PeelRun {
+	AIReal from;
+	AIReal to;
+	bool horizontal;
+};
+
+void AppendPiece(std::vector<AIPathSegment>& out, const std::vector<AIPathSegment>& add)
+{
+	for (size_t i = 0; i < add.size(); ++i) {
+		if (!out.empty() && Distance(out.back().p, add[i].p) < 0.02) {
+			out.back().out = add[i].out;
+			continue;
+		}
+		out.push_back(add[i]);
+	}
+}
+
+std::vector<AIPathSegment> ExcerptWrap(const std::vector<AIPathSegment>& open, AIReal from, AIReal to, AIReal length, bool closed)
+{
+	if (!closed) return ExcerptChain(open, from, to);
+	while (from < 0) from += length;
+	while (from >= length) from -= length;
+	AIReal span = to - from;
+	if (span < 0) span += length;
+	if (from + span <= length + 0.01) return ExcerptChain(open, from, from + span);
+	std::vector<AIPathSegment> out = ExcerptChain(open, from, length);
+	std::vector<AIPathSegment> rest = ExcerptChain(open, 0, from + span - length);
+	AppendPiece(out, rest);
+	if (out.size() >= 2) {
+		out.front().in = out.front().p;
+		out.back().out = out.back().p;
+	}
+	return out;
+}
+
+ASErr ReplaceNamed(AIArtHandle path, const std::vector<Segs>& pieces, const std::vector<std::string>& names, const char* undo)
+{
+	if (pieces.empty() || pieces.size() != names.size()) return kNoErr;
+	if (pieces.size() == 1) {
+		ASErr err = WriteSegs(path, pieces[0]);
+		if (err) return err;
+		sAIArt->SetArtName(path, ai::UnicodeString(names[0].c_str()));
+		SelectArt(path);
+		MarkUndo(undo);
+		return kNoErr;
+	}
+	std::vector<AIArtHandle> made;
+	for (size_t i = 0; i < pieces.size(); ++i) {
+		AIArtHandle copy = NULL;
+		ASErr err = sAIArt->DuplicateArt(path, kPlaceAbove, path, &copy);
+		if (err) {
+			for (size_t k = 0; k < made.size(); ++k) sAIArt->DisposeArt(made[k]);
+			return err;
+		}
+		err = WriteSegs(copy, pieces[i]);
+		if (err) {
+			sAIArt->DisposeArt(copy);
+			for (size_t k = 0; k < made.size(); ++k) sAIArt->DisposeArt(made[k]);
+			return err;
+		}
+		sAIArt->SetArtName(copy, ai::UnicodeString(names[i].c_str()));
+		made.push_back(copy);
+	}
+	sAIArt->DisposeArt(path);
+	for (size_t i = 0; i < made.size(); ++i) SelectArt(made[i]);
+	MarkUndo(undo);
+	return kNoErr;
+}
+
+AIReal DistAlong(const std::vector<AIPathSegment>& open, const AIRealPoint& at)
+{
+	AIReal best = 1.0e9;
+	AIReal bestDist = 0;
+	AIReal acc = 0;
+	for (size_t i = 0; i + 1 < open.size(); ++i) {
+		AIReal seg = CurveLength(open[i], open[i + 1]);
+		if (seg < 0.001) continue;
+		AIRealBezier bez = BezierOf(open[i], open[i + 1]);
+		for (int step = 0; step <= 16; ++step) {
+			AIReal t = (AIReal)step / 16.0f;
+			AIRealPoint point = BezAt(bez, t);
+			AIReal dist = Distance(point, at);
+			if (dist < best) {
+				best = dist;
+				bestDist = acc + seg * t;
+			}
+		}
+		acc += seg;
+	}
+	return bestDist;
+}
+
+bool RunHolds(const PeelRun& run, AIReal at, AIReal length, bool closed)
+{
+	if (!closed) return at + 0.05 >= run.from && at - 0.05 <= run.to;
+	AIReal from = run.from;
+	AIReal to = run.to;
+	while (from < 0) {
+		from += length;
+		to += length;
+	}
+	if (to <= length + 0.05) return at + 0.05 >= from && at - 0.05 <= to;
+	return at + 0.05 >= from || at - 0.05 <= to - length;
+}
+
+ASErr ApplyPeelLine(const AIRealPoint& cursor, const AIEvent* event)
+{
+	PathPick pick;
+	AIRealPoint aim = cursor;
+	if (!PickPath(cursor, pick, true)) {
+		aim = SnapCursor(cursor, event);
+		if (!PickPath(aim, pick, true)) return kNoErr;
+	}
+	std::vector<AIPathSegment> open = OpenChain(pick.segs);
+	AIReal length = ChainLength(open);
+	if (length < 1) return kNoErr;
+	ToolSettings cfg = LoadToolSettings();
+	std::vector<int> light, heavy;
+	if (!ParseForces(cfg.peelFlat, light)) ParseForces("13-8-10-10-10-10", light);
+	if (!ParseForces(cfg.peelSide, heavy)) ParseForces("13-8-11-11-11", heavy);
+	if (light.empty() || heavy.empty()) return kNoErr;
+	int speed = (int)(cfg.peelSpeed + 0.5);
+	if (speed < 1) speed = 2;
+	AIReal overlap = (AIReal)(cfg.peelOverlapMm * kPtPerMm);
+	if (overlap < 0.2) overlap = (AIReal)(2.0 * kPtPerMm);
+
+	std::vector<PeelRun> runs;
+	AIReal step = (AIReal)(1.0 * kPtPerMm);
+	if (step < 0.5) step = 0.5;
+	AIReal dist = 0;
+	bool have = false;
+	bool horizontal = true;
+	AIReal runStart = 0;
+	while (dist <= length + 0.01) {
+		AIRealPoint point, dir;
+		AIReal at = dist > length ? length : dist;
+		if (!SampleChain(open, at, point, dir)) break;
+		bool nowFlat = fabs(dir.h) >= fabs(dir.v);
+		if (!have) {
+			horizontal = nowFlat;
+			runStart = 0;
+			have = true;
+		}
+		else if (nowFlat != horizontal) {
+			PeelRun run;
+			run.from = runStart;
+			run.to = at;
+			run.horizontal = horizontal;
+			runs.push_back(run);
+			runStart = at;
+			horizontal = nowFlat;
+		}
+		if (dist >= length) break;
+		dist += step;
+	}
+	if (have) {
+		PeelRun run;
+		run.from = runStart;
+		run.to = length;
+		run.horizontal = horizontal;
+		runs.push_back(run);
+	}
+	if (runs.empty()) return kNoErr;
+
+	AIReal minRun = (AIReal)(4.0 * kPtPerMm);
+	for (size_t i = 0; i < runs.size(); ) {
+		if (runs.size() > 1 && runs[i].to - runs[i].from < minRun) {
+			if (i > 0) runs[i - 1].to = runs[i].to;
+			else runs[i + 1].from = runs[i].from;
+			runs.erase(runs.begin() + (int)i);
+			if (i > 0) --i;
+			continue;
+		}
+		++i;
+	}
+	if (pick.segs.closed && runs.size() > 1 && runs.front().horizontal == runs.back().horizontal) {
+		runs.front().from = runs.back().from - length;
+		runs.pop_back();
+	}
+	if (runs.size() < 2) {
+		runs.clear();
+		int parts = length >= (AIReal)(9.0 * kPtPerMm) ? 3 : 2;
+		for (int i = 0; i < parts; ++i) {
+			PeelRun run;
+			run.from = length * (AIReal)i / (AIReal)parts;
+			run.to = length * (AIReal)(i + 1) / (AIReal)parts;
+			run.horizontal = true;
+			runs.push_back(run);
+		}
+	}
+
+	AIReal clickAt = DistAlong(open, cursor);
+	int peelAt = 0;
+	for (size_t i = 0; i < runs.size(); ++i) {
+		if (RunHolds(runs[i], clickAt, length, pick.segs.closed)) {
+			peelAt = (int)i;
+			break;
+		}
+	}
+
+	std::vector<Segs> pieces;
+	std::vector<std::string> names;
+	for (size_t i = 0; i < runs.size(); ++i) {
+		AIReal from = runs[i].from - overlap;
+		AIReal to = runs[i].to + overlap;
+		if (!pick.segs.closed) {
+			if (from < 0) from = 0;
+			if (to > length) to = length;
+		}
+		Segs piece;
+		piece.closed = false;
+		piece.pts = ExcerptWrap(open, from, to, length, pick.segs.closed);
+		if (piece.pts.size() < 2) continue;
+		const std::vector<int>* recipe = ((int)i == peelAt) ? &light : &heavy;
+		pieces.push_back(piece);
+		names.push_back(RecipeName(*recipe, speed));
+	}
+	if (pieces.size() < 2) return kNoErr;
+	return ReplaceNamed(pick.path, pieces, names, "Peel Line");
 }

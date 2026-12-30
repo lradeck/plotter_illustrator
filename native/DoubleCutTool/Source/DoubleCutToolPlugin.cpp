@@ -24,8 +24,8 @@ DoubleCutToolPlugin::DoubleCutToolPlugin(SPPluginRef pluginRef)
 	fShutdownNotifier(NULL),
 	fResourceMgr(NULL)
 {
-	fTool[0] = fTool[1] = fTool[2] = fTool[3] = NULL;
-	fMenu[0] = fMenu[1] = fMenu[2] = fMenu[3] = NULL;
+	fTool[0] = fTool[1] = fTool[2] = fTool[3] = fTool[4] = fTool[5] = NULL;
+	fMenu[0] = fMenu[1] = fMenu[2] = fMenu[3] = fMenu[4] = fMenu[5] = NULL;
 	strncpy(fPluginName, kDoubleCutToolPluginName, kMaxStringLength);
 	fPluginName[kMaxStringLength - 1] = 0;
 }
@@ -73,15 +73,17 @@ ASErr DoubleCutToolPlugin::Notify(AINotifierMessage* message)
 
 ASErr DoubleCutToolPlugin::AddTools(SPInterfaceMessage* message)
 {
-	const char* names[4] = { kCutOverToolName, kSplitInToolName, kOverlapToolName, kReverseToolName };
-	const char* titles[4] = {
+	const char* names[6] = { kCutOverToolName, kSplitInToolName, kOverlapToolName, kReverseToolName, kGapDashToolName, kPeelToolName };
+	const char* titles[6] = {
 		"Cut over. Click a path, including between anchors. An anchor is added there and the path is cut over. Double-click for millimetres and the loop.",
 		"Split inward. Click a path, including between anchors. An anchor is added there and both cuts start at that point. Double-click for details.",
 		"Overlap. Click a path. Each end continues along the path it leads into. With fade in, click the path, then drag the side: along the path sets curve offset, away from it sets steepness. Double-click for settings.",
-		"Pfadrichtung umkehren. Click one path, including inside a group, and its direction reverses. Assign the shortcut under Keyboard Shortcuts, Tools."
+		"Pfadrichtung umkehren. Click one path, including inside a group, and its direction reverses. Assign the shortcut under Keyboard Shortcuts, Tools.",
+		"Gap dash. Click a line. The gap is smallest in the center and grows toward the ends. Double-click for the gap, the line length, and the solid middle.",
+		"Peel line. Click a line or curve. It is split into sections. The clicked section uses the minimum, white through. The other sections use the maximum, cut through. Double-click for the recipes."
 	};
-	ai::uint32 icons[4] = { kCutOverIconResID, kSplitInIconResID, kOverlapIconResID, kReverseIconResID };
-	for (int i = 0; i < 4; ++i) {
+	ai::uint32 icons[6] = { kCutOverIconResID, kSplitInIconResID, kOverlapIconResID, kReverseIconResID, kGapDashIconResID, kPeelIconResID };
+	for (int i = 0; i < 6; ++i) {
 		AIAddToolData data;
 		data.title = ai::UnicodeString(names[i]);
 		data.tooltip = ai::UnicodeString(titles[i]);
@@ -119,11 +121,11 @@ ASErr DoubleCutToolPlugin::AddMenus(SPInterfaceMessage* message)
 	error = sAIMenu->AddMenuGroupAsSubMenu("DoubleCut Group", 0, parent, &group);
 	if (error) return error;
 
-	const char* labels[4] = { "Cut over", "Split inward", "Overlap", "Pfadrichtung umkehren" };
-	const char* keys[4] = { "DoubleCut Cut Over", "DoubleCut Split Inward", "DoubleCut Overlap", "DoubleCut Reverse Path" };
+	const char* labels[6] = { "Cut over", "Split inward", "Overlap", "Pfadrichtung umkehren", "Gap Dash", "Peel Line" };
+	const char* keys[6] = { "DoubleCut Cut Over", "DoubleCut Split Inward", "DoubleCut Overlap", "DoubleCut Reverse Path", "DoubleCut Gap Dash", "DoubleCut Peel Line" };
 	const char cmds[3] = { 'C', 'S', 'O' };
 	ai::int16 mods = (ai::int16)(kMenuItemCmdControlModifier | kMenuItemCmdOptionModifier | kMenuItemCmdShiftModifier);
-	for (int i = 0; i < 4; ++i) {
+	for (int i = 0; i < 6; ++i) {
 		AIPlatformAddMenuItemDataUS item;
 		item.groupName = "DoubleCut Group";
 		item.itemText = ai::UnicodeString(labels[i]);
@@ -139,7 +141,7 @@ ASErr DoubleCutToolPlugin::AddMenus(SPInterfaceMessage* message)
 
 ASErr DoubleCutToolPlugin::GoMenuItem(AIMenuMessage* message)
 {
-	for (int i = 0; i < 4; ++i) {
+	for (int i = 0; i < 6; ++i) {
 		if (message->menuItem == fMenu[i] && fTool[i]) return sAITool->SetSelectedTool(fTool[i]);
 	}
 	return kNoErr;
@@ -147,14 +149,17 @@ ASErr DoubleCutToolPlugin::GoMenuItem(AIMenuMessage* message)
 
 int DoubleCutToolPlugin::ToolIndex(AIToolHandle tool) const
 {
-	for (int i = 0; i < 3; ++i) if (tool == fTool[i]) return i;
-	return 0;
+	for (int i = 0; i < 6; ++i) if (tool == fTool[i]) return i;
+	return -1;
 }
 
 ASErr DoubleCutToolPlugin::EditTool(AIToolMessage* message)
 {
-	if (message->tool == fTool[3]) return kNoErr;
-	return EditToolOptions((PathEditKind)ToolIndex(message->tool));
+	int index = ToolIndex(message->tool);
+	if (index < 0 || index == 3) return kNoErr;
+	if (index == 4) return EditToolOptions(kEditGapDash);
+	if (index == 5) return EditToolOptions(kEditPeel);
+	return EditToolOptions((PathEditKind)index);
 }
 
 static void PaintCursorBit(BYTE* andPlane, BYTE* xorPlane, int x, int y, bool white)
@@ -253,7 +258,11 @@ ASErr DoubleCutToolPlugin::TrackToolCursor(AIToolMessage* message)
 ASErr DoubleCutToolPlugin::ToolMouseDown(AIToolMessage* message)
 {
 	if (message->tool == fTool[3]) return ReverseClickedPath(message->cursor, message->event);
-	return EditPathAt((PathEditKind)ToolIndex(message->tool), message->cursor, message->event);
+	if (message->tool == fTool[4]) return ApplyGapDash(message->cursor, message->event);
+	if (message->tool == fTool[5]) return ApplyPeelLine(message->cursor, message->event);
+	int index = ToolIndex(message->tool);
+	if (index < 0) return kNoErr;
+	return EditPathAt((PathEditKind)index, message->cursor, message->event);
 }
 
 ASErr DoubleCutToolPlugin::ToolMouseDrag(AIToolMessage* message)

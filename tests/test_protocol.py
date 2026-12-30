@@ -228,6 +228,38 @@ class PatternTest(unittest.TestCase):
         # First edge leaves the head downward, not sideways.
         self.assertEqual(downs[1], ("D", units(-10), 0))
 
+    def test_bottom_left_anchor_starts_cutting_at_the_head(self):
+        document = {
+            "anchor": "bottom-left",
+            "page_mm": [420, 297],
+            "turn_knife_mm": 0,
+            "accurate": False,
+            "paths": [{
+                "holder": "left",
+                "mode": "cut",
+                "force": 10,
+                "cut_speed": 20,
+                "travel_speed": 20,
+                "closed": True,
+                "passes": 1,
+                "points_mm": [[100, 50], [110, 50], [110, 60], [100, 60]],
+            }],
+        }
+        text = job_from_document(document)
+        moves = parse_job(text)["moves"]
+        ups = [move for move in moves if move[0] == "U"]
+        self.assertEqual(ups[0], ("U", 0, 0))
+        downs = [move for move in moves if move[0] == "D"]
+        self.assertIn((0, 0), [(move[1], move[2]) for move in downs])
+        self.assertTrue(all(move[1] >= 0 and move[2] <= 0 for move in downs))
+        self.assertIn(("D", units(10), 0), downs)
+        self.assertIn(("D", 0, units(-10)), downs)
+        view = sent_view(document)
+        cuts = [segment for segment in view["segments"] if segment["kind"] == "cut"]
+        mapped = [tuple(point) for segment in cuts for point in segment["points"]]
+        self.assertIn((100.0, 50.0), mapped)
+        self.assertIn((110.0, 60.0), mapped)
+
     def test_stacked_areas_stay_stacked(self):
         def square(y):
             return {

@@ -144,11 +144,13 @@ function pageSize() {
     }
 }
 
-function collectJob(jobPath, blade, turn, selectedOnly, colorsPath, allowDefault) {
+function collectJob(jobPath, blade, turn, selectedOnly, colorsPath, allowDefault, materialName) {
     try {
         if (!app.documents.length) return "nodoc";
         var onlyMarked = selectedOnly === true || selectedOnly === 1 || selectedOnly === "true";
         var useDefault = allowDefault === true || allowDefault === 1 || allowDefault === "true";
+        var anchorName = String(materialName || "").replace(/^\s+|\s+$/g, "").toLowerCase();
+        var feedAnchor = anchorName === "bottom-left" || anchorName === "feed";
         var library = settingsMap(readJson(colorsPath));
         var doc = app.activeDocument;
         var board = doc.artboards[doc.artboards.getActiveArtboardIndex()].artboardRect;
@@ -210,7 +212,7 @@ function collectJob(jobPath, blade, turn, selectedOnly, colorsPath, allowDefault
             blade_offset_mm: blade,
             overcut_mm: 0,
             turn_knife_mm: turn,
-            anchor: "top-left",
+            anchor: feedAnchor ? "bottom-left" : "top-left",
             paths: paths
         };
         if (!writeText(jobPath, toJson(job))) return "ERR Auftrag konnte nicht geschrieben werden";

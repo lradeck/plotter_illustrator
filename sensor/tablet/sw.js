@@ -1,5 +1,5 @@
-const CACHE = "sensoren-v3";
-const ASSETS = ["./","index.html","manifest.json","icon-192.png","icon-512.png"];
+const CACHE = "sensoren-v15";
+const ASSETS = ["./","index.html","manifest.json","icon-192.png","icon-512.png","vendor/chart.umd.min.js","vendor/hammer.min.js","vendor/chartjs-plugin-zoom.min.js"];
 
 self.addEventListener("install", function (event) {
   event.waitUntil(caches.open(CACHE).then(function (cache) { return cache.addAll(ASSETS); }));

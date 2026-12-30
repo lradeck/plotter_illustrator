@@ -738,11 +738,12 @@ _SENT_TOKEN = re.compile(
 )
 
 
-def describe_sent(payload, paths, min_x, max_y):
+def describe_sent(payload, paths, min_x, origin_y):
     """Group the exact plotter text and put the turn stroke back on the drawing.
 
-    paths are the anchored paths in send order. min_x and max_y are the
-    drawing's top-left, so machine coordinates land back on the art.
+    paths are the anchored paths in send order. min_x and origin_y are the
+    drawing corner that sits on the parked head, so machine coordinates
+    land back on the art.
     """
     tokens = _SENT_TOKEN.findall(payload or "")
     if tokens and tokens[-1] == "@":
@@ -797,7 +798,7 @@ def describe_sent(payload, paths, min_x, max_y):
                 "note": "Turn stroke. The knife drops on the first point of the cut and draws 1 mm along that line so the blade faces it.",
                 "commands": " ".join(tick),
             })
-            points = _stroke_points(tick, min_x, max_y)
+            points = _stroke_points(tick, min_x, origin_y)
             if len(points) >= 2:
                 ticks.append({"points": points, "layer": title})
         parts.append({
@@ -846,7 +847,7 @@ def _xy(token):
     return int(x), int(y)
 
 
-def sent_segments(payload, min_x, max_y):
+def sent_segments(payload, min_x, origin_y):
     """Knife-up travels and knife-down runs, in illustrator millimetres.
 
     A LAP marker starts the next pass without a lift. Each pass keeps the
@@ -858,8 +859,8 @@ def sent_segments(payload, min_x, max_y):
     down = None
     last = None
     force = None
-    # The head starts parked at machine 0,0, the drawing's top-left.
-    origin = _ill_point("U0,0", min_x, max_y)
+    # The head starts parked at machine 0,0, the anchored drawing corner.
+    origin = _ill_point("U0,0", min_x, origin_y)
     for token in tokens:
         if token == "LAP":
             if down is not None and len(down["points"]) >= 2:
@@ -876,7 +877,7 @@ def sent_segments(payload, min_x, max_y):
             continue
         if token[0] not in "UD" or "," not in token:
             continue
-        point = _ill_point(token, min_x, max_y)
+        point = _ill_point(token, min_x, origin_y)
         if token[0] == "U":
             if down is not None:
                 segments.append(down)
@@ -917,15 +918,15 @@ def sent_segments(payload, min_x, max_y):
     return segments
 
 
-def _ill_point(token, min_x, max_y):
+def _ill_point(token, min_x, origin_y):
     mx, my = _xy(token)
     return [
         round(min_x - (my / float(UNITS_PER_MM)), 3),
-        round((mx / float(UNITS_PER_MM)) + max_y, 3),
+        round((mx / float(UNITS_PER_MM)) + origin_y, 3),
     ]
 
 
-def _stroke_points(moves, min_x, max_y):
+def _stroke_points(moves, min_x, origin_y):
     points = []
     for move in moves:
         if move[0] != "D":
@@ -933,7 +934,7 @@ def _stroke_points(moves, min_x, max_y):
         mx, my = _xy(move)
         points.append([
             round(min_x - (my / float(UNITS_PER_MM)), 3),
-            round((mx / float(UNITS_PER_MM)) + max_y, 3),
+            round((mx / float(UNITS_PER_MM)) + origin_y, 3),
         ])
     return points
 

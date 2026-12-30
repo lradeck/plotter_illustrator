@@ -40,12 +40,18 @@ def sent_view(document):
         return {"strokes": strokes, "ticks": [], "segments": [], "sections": []}
     min_x = min(pt[0] for pt in points)
     max_y = max(pt[1] for pt in points)
+    min_y = min(pt[1] for pt in points)
+    origin_y = max_y
     paths = raw
     page = document.get("page_mm", [297, 420])
     origin = document.get("origin_mm", [0, 0])
     if document.get("anchor") == "top-left":
         paths, page = anchor_top_left(paths)
         origin = (0, 0)
+    elif document.get("anchor") == "bottom-left":
+        paths, page = anchor_bottom_left(paths)
+        origin = (0, 0)
+        origin_y = min_y
     payload = encode_job(
         paths,
         page,
@@ -67,11 +73,11 @@ def sent_view(document):
         alternate=bool(document.get("alternate", False)),
         keep_laps=True,
     )
-    sections, ticks = describe_sent(payload, paths, min_x, max_y)
+    sections, ticks = describe_sent(payload, paths, min_x, origin_y)
     return {
         "strokes": strokes,
         "ticks": ticks,
-        "segments": sent_segments(preview, min_x, max_y),
+        "segments": sent_segments(preview, min_x, origin_y),
         "sections": sections,
         "blade_offset_mm": float(document.get("blade_offset_mm", 0.35)),
     }
@@ -85,6 +91,9 @@ def job_from_document(document):
     origin = document.get("origin_mm", [0, 0])
     if document.get("anchor") == "top-left":
         paths, page = anchor_top_left(paths)
+        origin = (0, 0)
+    elif document.get("anchor") == "bottom-left":
+        paths, page = anchor_bottom_left(paths)
         origin = (0, 0)
     return encode_job(
         paths,
@@ -136,6 +145,45 @@ def anchor_top_left(paths):
     anchored = expand_stay_chains(anchored)
     anchored = _passes_across_layers(anchored)
     width = max(-pt[0] for path in anchored for pt in path["points_mm"])
+    height = max(-pt[1] for path in anchored for pt in path["points_mm"])
+    if width <= 0:
+        width = 1.0
+    if height <= 0:
+        height = 1.0
+    return anchored, (round(width, 3), round(height, 3))
+
+
+def anchor_bottom_left(paths):
+    """Put the drawing's bottom-left corner on the parked head.
+
+    Right still becomes negative machine Y. Up from the bottom becomes
+    positive machine X, so the sheet sits above the head.
+    """
+    points = [pt for path in paths for pt in path.get("points_mm") or []]
+    if not points:
+        return paths, (1.0, 1.0)
+    min_x = min(pt[0] for pt in points)
+    min_y = min(pt[1] for pt in points)
+    prepared = []
+    for index, path in enumerate(paths):
+        copy = dict(path)
+        copy["points_mm"] = [list(pt) for pt in path["points_mm"]]
+        copy["_order"] = path.get("order", index)
+        prepared.append(copy)
+    anchored = []
+    for path in _arrange(prepared):
+        moved = []
+        for x, y in path["points_mm"]:
+            right = x - min_x
+            up = y - min_y
+            moved.append([round(up, 3), round(-right, 3)])
+        path["points_mm"] = moved
+        anchored.append(path)
+    anchored = _group_stay(anchored)
+    _chain(anchored)
+    anchored = expand_stay_chains(anchored)
+    anchored = _passes_across_layers(anchored)
+    width = max(pt[0] for path in anchored for pt in path["points_mm"])
     height = max(-pt[1] for path in anchored for pt in path["points_mm"])
     if width <= 0:
         width = 1.0

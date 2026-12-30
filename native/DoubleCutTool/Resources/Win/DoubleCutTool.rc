@@ -62,8 +62,52 @@ BEGIN
     PUSHBUTTON      "Abbrechen", IDCANCEL, 184, 104, 46, 14
 END
 
+IDD_GAPDASH DIALOGEX 0, 0, 270, 176
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Gap Dash"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Min gap", -1, 8, 10, 70, 10
+    EDITTEXT        IDC_GAP_MIN, 88, 8, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "pt", -1, 132, 10, 16, 10
+    LTEXT           "Max gap", -1, 8, 28, 70, 10
+    EDITTEXT        IDC_GAP_MAX, 88, 26, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "pt", -1, 132, 28, 16, 10
+    LTEXT           "Line length", -1, 8, 46, 70, 10
+    EDITTEXT        IDC_DASH_PT, 88, 44, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "pt", -1, 132, 46, 16, 10
+    LTEXT           "Solid middle", -1, 8, 64, 70, 10
+    EDITTEXT        IDC_SOLID_PCT, 88, 62, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "%", -1, 132, 64, 16, 10
+    AUTOCHECKBOX    "Muster umkehren", IDC_GAP_REVERSE, 8, 84, 140, 12
+    LTEXT           "Normal: kleinste Luecke in der Mitte. Umgekehrt: groesste Luecke in der Mitte, aussen die kleinste, und an jedem Ende die Haelfte vom Mittelstueck.", -1, 8, 102, 252, 36
+    DEFPUSHBUTTON   "OK", IDOK, 168, 152, 44, 14
+    PUSHBUTTON      "Abbrechen", IDCANCEL, 216, 152, 46, 14
+END
+
+IDD_PEEL DIALOGEX 0, 0, 300, 150
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Peel Line"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Minimum, Weiss durch", -1, 8, 10, 130, 10
+    EDITTEXT        IDC_PEEL_FLAT, 150, 8, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "Maximum, komplett durch", -1, 8, 28, 130, 10
+    EDITTEXT        IDC_PEEL_SIDE, 150, 26, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "Speed", -1, 8, 46, 50, 10
+    EDITTEXT        IDC_PEEL_SPEED, 150, 44, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "Ueberlappung", -1, 8, 64, 70, 10
+    EDITTEXT        IDC_PEEL_OVER, 150, 62, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "mm", -1, 194, 64, 16, 10
+    LTEXT           "Der angeklickte Abschnitt nimmt das Minimum. Die anderen Abschnitte nehmen das Maximum.", -1, 8, 84, 280, 24
+    DEFPUSHBUTTON   "OK", IDOK, 198, 126, 44, 14
+    PUSHBUTTON      "Abbrechen", IDCANCEL, 246, 126, 46, 14
+END
+
 IDToFile txt "IDToFile.txt"
 S_CutOver_Lg_N_at_2x svg "S_CutOver_Lg_N@2x.svg"
 S_SplitIn_Lg_N_at_2x svg "S_SplitIn_Lg_N@2x.svg"
 S_Overlap_Lg_N_at_2x svg "S_Overlap_Lg_N@2x.svg"
 S_Reverse_Lg_N_at_2x svg "S_Reverse_Lg_N@2x.svg"
+S_GapDash_Lg_N_at_2x svg "S_GapDash_Lg_N@2x.svg"
+S_Peel_Lg_N_at_2x svg "S_Peel_Lg_N@2x.svg"

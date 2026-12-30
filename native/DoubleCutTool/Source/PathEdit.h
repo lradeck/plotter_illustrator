@@ -6,11 +6,19 @@
 enum PathEditKind {
 	kEditCutOver = 0,
 	kEditSplitInward = 1,
-	kEditOverlap = 2
+	kEditOverlap = 2,
+	kEditGapDash = 3,
+	kEditPeel = 4
 };
 
 // Click is in artwork coordinates. A miss leaves the document unchanged.
 ASErr EditPathAt(PathEditKind kind, const AIRealPoint& cursor, const AIEvent* event);
+
+// Splits the clicked line into dashes. The gap is smallest at the center and grows toward the ends.
+ASErr ApplyGapDash(const AIRealPoint& cursor, const AIEvent* event);
+
+// Splits the clicked line by direction and names each segment with its cut recipe.
+ASErr ApplyPeelLine(const AIRealPoint& cursor, const AIEvent* event);
 
 // 2 when the click will use an existing anchor, 1 when it will add one on the path, 0 otherwise.
 int CursorMode(const AIRealPoint& cursor);

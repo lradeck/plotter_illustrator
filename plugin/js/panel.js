@@ -300,6 +300,37 @@ function selectedConfigName() {
     return document.getElementById("config-list").value;
 }
 
+function colorMaterialName() {
+    var el = document.getElementById("color-config");
+    return el ? el.value : "";
+}
+
+function showCurrentMaterial() {
+    var nameEl = document.getElementById("material-current");
+    if (nameEl) nameEl.textContent = colorMaterialName();
+}
+
+function defaultOriginAnchor(name) {
+    return String(name || "").replace(/^\s+|\s+$/g, "").toLowerCase() === "feed" ? "bottom-left" : "top-left";
+}
+
+function applyOriginDefault() {
+    var el = document.getElementById("origin-anchor");
+    if (el) el.value = defaultOriginAnchor(colorMaterialName());
+}
+
+function jobAnchor() {
+    var el = document.getElementById("origin-anchor");
+    return el && el.value === "bottom-left" ? "bottom-left" : "top-left";
+}
+
+function onMaterialChoice() {
+    showCurrentMaterial();
+    applyOriginDefault();
+}
+
+var configCreating = false;
+
 function materialFromEditor() {
     var mode = document.getElementById("cfg-mode").value;
     var laps = readLaps("cfg-").map(function (lap) {
@@ -680,7 +711,7 @@ function applySquareConfig(values) {
 function fillConfigSelect(list, selectedName) {
     if (!list) return;
     var current = selectedName == null ? list.value : selectedName;
-    if (findConfig(current) < 0 && configs.length) current = configs[0].name;
+    if (selectedName !== "" && findConfig(current) < 0 && configs.length) current = configs[0].name;
     var parent = list.parentNode;
     var replacement = list.cloneNode(false);
     if (parent) {
@@ -693,17 +724,26 @@ function fillConfigSelect(list, selectedName) {
         list.selectedIndex = 0;
         list.title = "";
     } else {
-        var i, picked = 0;
+        var i, picked = -1;
+        if (current === "" && list.id === "config-list") list.add(new Option("neu", ""));
         for (i = 0; i < configs.length; i++) {
             list.add(new Option(configs[i].name, configs[i].name));
-            if (configs[i].name === current) picked = i;
+            if (configs[i].name === current) picked = list.options.length - 1;
         }
+        if (picked < 0) picked = 0;
         list.selectedIndex = picked;
-        list.title = configs[picked].name;
+        list.title = list.options[picked] ? list.options[picked].text : "";
+    }
+    if (list.id === "config-list") {
+        list.addEventListener("change", function () {
+            var name = selectedConfigName();
+            configCreating = false;
+            if (name) loadEditorConfig();
+        });
     }
     if (list.id === "color-config") {
-        var nameEl = document.getElementById("material-current");
-        if (nameEl) nameEl.textContent = list.selectedIndex >= 0 && list.options[list.selectedIndex] ? list.options[list.selectedIndex].text : "";
+        onMaterialChoice();
+        list.addEventListener("change", onMaterialChoice);
     }
 }
 
@@ -776,6 +816,8 @@ function loadColorConfig() {
         setStatus("Erst eine Einstellung aus der Liste waehlen.");
         return;
     }
+    showCurrentMaterial();
+    applyOriginDefault();
     fillColorFields(configs[index].values, "");
     if (selected >= 0 && colors[selected]) {
         fieldsDirty = true;
@@ -803,8 +845,17 @@ function loadEditorConfig() {
     logLine("load material " + name + " F" + document.getElementById("cfg-force").value + " S" + document.getElementById("cfg-speed").value + " x" + document.getElementById("cfg-passes").value + " D" + document.getElementById("cfg-depth").value);
 }
 
+function newConfig() {
+    configCreating = true;
+    document.getElementById("config-name").value = "";
+    fillConfigSelect(document.getElementById("config-list"), "");
+    document.getElementById("config-name").focus();
+    setStatus("Neue Materialeinstellung. Namen eingeben und Speichern.");
+}
+
 function saveConfig() {
     var name = configName();
+    if (!name && !configCreating) name = selectedConfigName();
     if (!name) {
         setStatus("Konfiguration braucht einen Namen.");
         return;
@@ -824,6 +875,8 @@ function saveConfig() {
     if (index >= 0) configs[index] = entry;
     else configs.push(entry);
     writeConfigs();
+    configCreating = false;
+    document.getElementById("config-name").value = name;
     renderConfigs(name);
     setStatus(index >= 0 ? "Konfiguration aktualisiert: " + name : "Konfiguration gespeichert: " + name);
 }
@@ -1431,7 +1484,7 @@ function sendCopies(sendArgs, copies, jobPath, done) {
 function sendJob() {
     var jobPath = tempPath("plotter_job.json");
     var marked = document.getElementById("marked").checked;
-    var call = "collectJob(" + jsString(jobPath) + ",0.35," + turnMm() + "," + (marked ? "true" : "false") + "," + jsString(COLORS_FILE) + ")";
+    var call = "collectJob(" + jsString(jobPath) + ",0.35," + turnMm() + "," + (marked ? "true" : "false") + "," + jsString(COLORS_FILE) + ",false," + jsString(jobAnchor()) + ")";
     writeProgress(0.2, "Sammle Pfade");
     evalHost(call, function (msg) {
         if (msg === "nodoc") {
@@ -1508,11 +1561,8 @@ function plot() {
     });
 }
 
-document.getElementById("config-list").addEventListener("change", function () {
-    var name = selectedConfigName();
-    if (name) loadEditorConfig();
-});
 document.getElementById("config-edit-load").addEventListener("click", loadEditorConfig);
+document.getElementById("config-new").addEventListener("click", newConfig);
 document.getElementById("config-save").addEventListener("click", saveConfig);
 document.getElementById("config-export").addEventListener("click", exportMaterials);
 document.getElementById("config-import").addEventListener("click", importMaterials);
@@ -1544,10 +1594,13 @@ function loadConnection() {
         } else if (id === "marked" || id === "axis-titles" || id === "connect-loops") {
             var box = document.getElementById(id);
             if (box) box.checked = data[id] === "1" || data[id] === true;
+        } else if (id === "job-count") {
+            continue;
         } else if (document.getElementById(id)) {
             document.getElementById(id).value = data[id];
         }
     }
+    document.getElementById("job-count").value = "1";
 }
 
 function turnMm() {
@@ -1814,6 +1867,9 @@ function applyHistoryTemplate() {
         }
         applyLaps(lapList, "");
         if (first.cut_depth != null) document.getElementById("depth").value = first.cut_depth;
+        if (entry.job.anchor === "bottom-left" || entry.job.anchor === "top-left") {
+            document.getElementById("origin-anchor").value = entry.job.anchor;
+        }
         if (first.blade_offset_mm != null) document.getElementById("offset").value = first.blade_offset_mm;
         setStayChecked("stay", first.stay_down !== false);
         if (first.holder) document.getElementById("holder").value = first.holder;
@@ -1844,7 +1900,7 @@ function refreshSimulate() {
     saveLibrary();
     logLine("simulate refresh");
     writeProgress(0.15, "Sammle Pfade");
-    evalHost("collectJob(" + jsString(jobPath) + ",0.35," + turnMm() + "," + (marked ? "true" : "false") + "," + jsString(COLORS_FILE) + ",true)", function (msg) {
+    evalHost("collectJob(" + jsString(jobPath) + ",0.35," + turnMm() + "," + (marked ? "true" : "false") + "," + jsString(COLORS_FILE) + ",true," + jsString(jobAnchor()) + ")", function (msg) {
         if (msg.indexOf("ok ") !== 0) {
             document.getElementById("sim-tip").textContent = msg === "nodoc" ? "Kein Dokument offen." : msg;
             setBusy(false);
@@ -2629,7 +2685,7 @@ document.getElementById("feed-close").addEventListener("click", function () {
 });
 document.getElementById("feed-run").addEventListener("click", runFeed);
 document.getElementById("feed-abort").addEventListener("click", abortFeed);
-["job-count", "job-pause", "feed-count"].forEach(function (id) {
+["job-pause", "feed-count"].forEach(function (id) {
     document.getElementById(id).addEventListener("change", saveCountSettings);
 });
 
@@ -2642,7 +2698,7 @@ var feedTotal = 0;
 function saveCountSettings() {
     var fs = nodeRequire("fs");
     var data = readConnectionFile();
-    data["job-count"] = document.getElementById("job-count").value;
+    data["job-count"] = "1";
     data["job-pause"] = document.getElementById("job-pause").value;
     data["feed-count"] = document.getElementById("feed-count").value;
     fs.writeFileSync(CONNECTION_FILE, JSON.stringify(data, null, 2));

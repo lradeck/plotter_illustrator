@@ -28,8 +28,8 @@ protected:
 	virtual ASErr ToolMouseUp(AIToolMessage* message);
 
 private:
-	AIToolHandle fTool[4];
-	AIMenuItemHandle fMenu[4];
+	AIToolHandle fTool[6];
+	AIMenuItemHandle fMenu[6];
 	AINotifierHandle fShutdownNotifier;
 	AIResourceManagerHandle fResourceMgr;
 

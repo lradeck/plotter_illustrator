@@ -597,6 +597,7 @@ class ForceCardTest(unittest.TestCase):
         self.assertIn("1 mm Ausrichten", html)
         self.assertIn('id="align" type="button" class="toggle" aria-pressed="false"', html)
         self.assertIn('id="config-save"', html)
+        self.assertIn('id="config-new"', html)
         self.assertIn('id="config-load"', html)
         self.assertIn('id="config-rename"', html)
         self.assertIn('id="config-delete"', html)

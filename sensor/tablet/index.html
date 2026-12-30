@@ -34,6 +34,18 @@ h1{font-size:1.35rem;margin:0}
 .state.good{color:var(--good)}
 .state.warn{color:var(--warn)}
 canvas{width:100%;height:88px;margin-top:12px;background:#0e1726;border-radius:12px}
+.history{margin:12px 0}
+.history-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.history-plot{position:relative;height:320px;margin-top:12px;background:#0e1726;border-radius:12px;padding:8px}
+.history-plot canvas{width:100%;height:100%;margin:0;background:transparent;cursor:pointer}
+.chart-flag{position:absolute;display:none;align-items:center;gap:8px;padding:8px;
+  background:#152033;border:1px solid #243044;border-radius:12px;z-index:2}
+.chart-flag.show{display:flex}
+.chart-flag .when{color:var(--mute);font-size:.85rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+.chart-flag button.ok{background:#064e3b;color:#6ee7b7}
+.chart-flag button.bad{background:#3a1518;color:#fecaca}
+.chart-flag button.picked{outline:2px solid #e8eef8}
+.hint{color:var(--mute);font-size:.85rem;margin-top:8px}
 .plug{grid-column:1 / -1}
 .row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 button{border:0;border-radius:14px;padding:16px 22px;font-size:1.05rem;font-weight:700;cursor:pointer}
@@ -76,13 +88,37 @@ input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
   </div>
 </section>
 <div class="grid" id="sensors"></div>
+<section class="card history">
+  <div class="history-head">
+    <div>
+      <div class="label" id="history-label">Gesamte Historie</div>
+      <div class="hint">Mausrad zoomt, Ziehen verschiebt. Erkennungsintervall vor dem Einschalten anklicken, dann Korrekt oder Falsch.</div>
+    </div>
+    <button id="zoom-reset" class="off small" type="button">Zoom zurück</button>
+  </div>
+  <div class="history-plot">
+    <canvas id="history-chart"></canvas>
+    <div class="chart-flag" id="chart-flag">
+      <span class="when" id="chart-flag-when"></span>
+      <button type="button" class="small ok" id="chart-flag-ok">Korrekt</button>
+      <button type="button" class="small bad" id="chart-flag-bad">Falsch</button>
+    </div>
+  </div>
+</section>
 <section class="card plug">
   <div class="label">Steckdose · AZW-2447-3AE</div>
   <div class="row">
     <div class="grow">
       <div class="state" id="plug-state">suche im Netz</div>
-      <div class="label" style="margin-top:12px">Einschalten unter <span id="mm-label">80 mm</span></div>
-      <input id="threshold" type="range" min="20" max="400" value="80" step="5">
+      <div class="label" style="margin-top:12px">Aktivierung <span id="mm-label">5–45 mm</span></div>
+      <div class="label" style="margin-top:8px">Von <span id="min-label">5 mm</span></div>
+      <input id="min-threshold" type="range" min="1" max="399" value="5" step="1">
+      <div class="label" style="margin-top:8px">Bis <span id="max-label">45 mm</span></div>
+      <input id="threshold" type="range" min="2" max="400" value="45" step="1">
+      <div class="label" style="margin-top:12px">Alle Werte im Bereich, kein Aussetzer <span id="hold-label">200 ms</span></div>
+      <input id="hold-delay" type="range" min="0" max="1000" value="200" step="10">
+      <div class="label" style="margin-top:12px">Werte beieinander <span id="stable-label">20 mm</span></div>
+      <input id="stable-mm" type="range" min="0" max="40" value="20" step="1">
       <div class="label" style="margin-top:12px">Nach Zudecken <span id="cover-label">0 ms</span></div>
       <input id="cover-delay" type="range" min="0" max="5000" value="0" step="100">
       <div class="label" style="margin-top:12px">Nach Aufdecken <span id="uncover-label">0 ms</span></div>
@@ -97,15 +133,20 @@ input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
     </div>
   </div>
 </section>
+<script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/hammer.min.js"></script>
+<script src="vendor/chartjs-plugin-zoom.min.js"></script>
 <script>
-var samples = [];
 var plugOn = null;
 var lastSeq = -1;
 var seenLink = null;
 var hzDrag = false;
 var mmDrag = false;
+var minDrag = false;
 var coverDrag = false;
 var uncoverDrag = false;
+var holdDrag = false;
+var stableDrag = false;
 
 function delayLabel(ms) {
   ms = Number(ms) || 0;
@@ -134,33 +175,322 @@ function card(sensor) {
     + '<div class="value"><span id="mm-' + sensor.id + '">' + text + '</span><span class="unit">mm</span></div>'
     + '<div id="link-' + sensor.id + '" class="' + viaClass(sensor.link) + '">' + viaName(sensor.link) + '</div>'
     + '<div class="' + cls + '">' + note + '</div>'
-    + (sensor.id === 1 ? '<canvas id="chart" width="640" height="160"></canvas>' : '')
     + '</article>';
 }
 
-function draw() {
-  var canvas = document.getElementById("chart");
-  if (!canvas) return;
-  var ctx = canvas.getContext("2d");
-  var w = canvas.width;
-  var h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-  var points = samples.filter(function (n) { return n < 8000; });
-  if (points.length < 2) return;
-  var min = Math.min.apply(null, points);
-  var max = Math.max.apply(null, points);
-  if (max === min) { min -= 10; max += 10; }
-  ctx.strokeStyle = "#38bdf8";
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  samples.forEach(function (n, i) {
-    var v = n >= 8000 ? max : n;
-    var x = (i / (samples.length - 1)) * (w - 12) + 6;
-    var y = h - 16 - ((v - min) / (max - min)) * (h - 28);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
+var historyChart = null;
+var userZoomed = false;
+var ignoreZoom = false;
+var historyPoints = [];
+var historyEvents = [];
+var historyIntervals = [];
+var historyAfter = 0;
+var historyLoading = false;
+var selectedOn = null;
+var chartPointer = {x: 0, y: 0, moved: false};
+var plugMarks = {
+  id: "plugMarks",
+  beforeDatasetsDraw: function (chart) {
+    var intervals = chart.$intervals || [];
+    var xScale = chart.scales.x;
+    var yScale = chart.scales.y;
+    var ctx = chart.ctx;
+    intervals.forEach(function (item) {
+      var left = xScale.getPixelForValue(intervalStart(item));
+      var right = xScale.getPixelForValue(intervalEnd(item));
+      if (right < xScale.left || left > xScale.right) return;
+      var selected = selectedOn != null && Math.abs(intervalStart(item) - selectedOn) < 0.002;
+      ctx.save();
+      if (item.mark === "ok") ctx.fillStyle = "rgba(52,211,153,.22)";
+      else if (item.mark === "bad") ctx.fillStyle = "rgba(248,113,113,.24)";
+      else ctx.fillStyle = selected ? "rgba(56,189,248,.18)" : "rgba(148,163,184,.10)";
+      var drawLeft = Math.max(left, xScale.left);
+      var drawRight = Math.min(Math.max(right, left + 3), xScale.right);
+      ctx.fillRect(drawLeft, yScale.top, Math.max(3, drawRight - drawLeft), yScale.bottom - yScale.top);
+      if (selected) {
+        ctx.strokeStyle = "#e8eef8";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(drawLeft, yScale.top + 1, Math.max(3, drawRight - drawLeft), yScale.bottom - yScale.top - 2);
+      }
+      ctx.restore();
+    });
+  },
+  afterDatasetsDraw: function (chart) {
+    var marks = chart.$plugEvents || [];
+    var xScale = chart.scales.x;
+    var yScale = chart.scales.y;
+    var ctx = chart.ctx;
+    marks.forEach(function (ev) {
+      var x = xScale.getPixelForValue(ev.t);
+      if (x < xScale.left || x > xScale.right) return;
+      ctx.save();
+      ctx.strokeStyle = ev.on ? "#34d399" : "#f87171";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, yScale.top);
+      ctx.lineTo(x, yScale.bottom);
+      ctx.stroke();
+      ctx.fillStyle = ev.on ? "#34d399" : "#f87171";
+      ctx.font = "11px sans-serif";
+      ctx.fillText(ev.on ? "an" : "aus", x + 4, yScale.top + 12);
+      ctx.restore();
+    });
+  }
+};
+
+function chartPoints(points) {
+  return (points || []).map(function (point) {
+    var mm = point.mm;
+    return {x: point.t, y: mm == null || mm >= 8000 ? null : mm};
   });
-  ctx.stroke();
+}
+
+function ensureChart() {
+  if (historyChart || typeof Chart === "undefined") return;
+  historyChart = new Chart(document.getElementById("history-chart"), {
+    type: "line",
+    plugins: [plugMarks],
+    data: {
+      datasets: [{
+        label: "mm",
+        data: [],
+        borderColor: "#38bdf8",
+        backgroundColor: "rgba(56,189,248,.12)",
+        borderWidth: 1.5,
+        pointRadius: 0,
+        spanGaps: false,
+        tension: 0
+      }]
+    },
+    options: {
+      animation: false,
+      parsing: false,
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: {mode: "nearest", intersect: false},
+      scales: {
+        x: {
+          type: "linear",
+          ticks: {
+            color: "#93a0b5",
+            maxTicksLimit: 6,
+            callback: function (value) {
+              return new Date(value * 1000).toLocaleTimeString("de-DE");
+            }
+          },
+          grid: {color: "#243044"}
+        },
+        y: {
+          ticks: {color: "#93a0b5"},
+          grid: {color: "#243044"},
+          title: {display: true, text: "mm", color: "#93a0b5"}
+        }
+      },
+      plugins: {
+        legend: {display: false},
+        tooltip: {
+          callbacks: {
+            title: function (items) {
+              return items.length ? clockLabel(items[0].parsed.x, true) : "";
+            },
+            label: function (item) {
+              return item.parsed.y + " mm";
+            }
+          }
+        },
+        zoom: {
+          pan: {
+            enabled: true,
+            mode: "x",
+            onPanComplete: function () { if (!ignoreZoom) userZoomed = true; }
+          },
+          zoom: {
+            wheel: {enabled: true},
+            pinch: {enabled: true},
+            mode: "x",
+            onZoomComplete: function () { if (!ignoreZoom) userZoomed = true; }
+          }
+        }
+      }
+    }
+  });
+}
+
+function clockLabel(ts, precise) {
+  var date = new Date(ts * 1000);
+  var text = date.toLocaleTimeString("de-DE");
+  if (!precise) return text;
+  var ms = Math.round((ts - Math.floor(ts)) * 1000);
+  if (ms > 999) ms = 999;
+  return text + "." + String(ms).padStart(3, "0");
+}
+
+function showHistory(points, events, intervals) {
+  ensureChart();
+  if (!historyChart) return;
+  var data = chartPoints(points);
+  historyChart.data.datasets[0].data = data;
+  historyChart.$plugEvents = events || [];
+  historyChart.$intervals = intervals || [];
+  if (!userZoomed && data.length) {
+    historyChart.options.scales.x.min = data[0].x;
+    historyChart.options.scales.x.max = data[data.length - 1].x;
+  }
+  historyChart.update("none");
+  var label = document.getElementById("history-label");
+  if (label && data.length) {
+    var span = Math.max(0, data[data.length - 1].x - data[0].x);
+    var minutes = Math.floor(span / 60);
+    var seconds = Math.round(span % 60);
+    label.textContent = "Gesamte Historie · " + minutes + " min " + seconds + " s";
+  }
+  showChartFlag();
+}
+
+function intervalStart(item) {
+  return item.start != null ? item.start : item.on;
+}
+
+function intervalEnd(item) {
+  if (item.end != null) return item.end;
+  if (item.off != null) return item.off;
+  return historyPoints.length ? historyPoints[historyPoints.length - 1].t : item.on;
+}
+
+function findInterval(onTs) {
+  var found = null;
+  historyIntervals.forEach(function (item) {
+    if (Math.abs(intervalStart(item) - onTs) < 0.002) found = item;
+  });
+  return found;
+}
+
+function intervalAtPixel(pixelX) {
+  if (!historyChart) return null;
+  var xScale = historyChart.scales.x;
+  var best = null;
+  var bestDist = 12;
+  historyIntervals.forEach(function (item) {
+    var left = xScale.getPixelForValue(intervalStart(item));
+    var right = xScale.getPixelForValue(intervalEnd(item));
+    if (right < left) {
+      var swap = left;
+      left = right;
+      right = swap;
+    }
+    if (right - left < 10) {
+      var mid = (left + right) / 2;
+      left = mid - 5;
+      right = mid + 5;
+    }
+    if (pixelX >= left && pixelX <= right) {
+      best = item;
+      bestDist = 0;
+      return;
+    }
+    var dist = pixelX < left ? left - pixelX : pixelX - right;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = item;
+    }
+  });
+  return best;
+}
+
+function showChartFlag() {
+  var box = document.getElementById("chart-flag");
+  var item = selectedOn == null ? null : findInterval(selectedOn);
+  if (!box || !item || !historyChart) {
+    if (box) box.className = "chart-flag";
+    return;
+  }
+  var end = intervalEnd(item);
+  document.getElementById("chart-flag-when").textContent = clockLabel(intervalStart(item)) + " – " + clockLabel(intervalEnd(item));
+  document.getElementById("chart-flag-ok").className = "small ok" + (item.mark === "ok" ? " picked" : "");
+  document.getElementById("chart-flag-bad").className = "small bad" + (item.mark === "bad" ? " picked" : "");
+  box.className = "chart-flag show";
+  var plot = box.parentNode;
+  var xScale = historyChart.scales.x;
+  var mid = (xScale.getPixelForValue(intervalStart(item)) + xScale.getPixelForValue(end)) / 2;
+  var left = Math.max(8, Math.min(plot.clientWidth - box.offsetWidth - 8, mid - box.offsetWidth / 2));
+  box.style.left = left + "px";
+  box.style.top = "10px";
+}
+
+function selectInterval(item) {
+  selectedOn = item ? intervalStart(item) : null;
+  if (historyChart) historyChart.update("none");
+  showChartFlag();
+}
+
+function flagInterval(onTs, mark) {
+  fetch("/api/flag", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({t: onTs, mark: mark})
+  }).then(function (r) { return r.json(); }).then(function (data) {
+    if (!data.ok) return;
+    historyIntervals = data.intervals || historyIntervals;
+    showHistory(historyPoints, historyEvents, historyIntervals);
+  }).catch(function () {});
+}
+
+function bindChartFlag() {
+  var canvas = document.getElementById("history-chart");
+  canvas.onpointerdown = function (event) {
+    chartPointer.x = event.clientX;
+    chartPointer.y = event.clientY;
+    chartPointer.moved = false;
+  };
+  canvas.onpointermove = function (event) {
+    if (Math.abs(event.clientX - chartPointer.x) > 4 || Math.abs(event.clientY - chartPointer.y) > 4) {
+      chartPointer.moved = true;
+    }
+  };
+  canvas.onclick = function (event) {
+    if (chartPointer.moved || !historyChart) return;
+    var rect = canvas.getBoundingClientRect();
+    var pixelX = (event.clientX - rect.left) * (historyChart.width / rect.width);
+    selectInterval(intervalAtPixel(pixelX));
+  };
+  document.getElementById("chart-flag-ok").onclick = function () {
+    var item = findInterval(selectedOn);
+    if (!item) return;
+    flagInterval(intervalStart(item), item.mark === "ok" ? "" : "ok");
+  };
+  document.getElementById("chart-flag-bad").onclick = function () {
+    var item = findInterval(selectedOn);
+    if (!item) return;
+    flagInterval(intervalStart(item), item.mark === "bad" ? "" : "bad");
+  };
+}
+
+function loadHistory() {
+  if (typeof Chart === "undefined") {
+    setTimeout(loadHistory, 200);
+    return;
+  }
+  if (historyLoading) return;
+  historyLoading = true;
+  var url = historyAfter ? ("/api/history?after=" + historyAfter) : "/api/history";
+  fetch(url).then(function (r) { return r.json(); }).then(function (data) {
+    var points = data.points || [];
+    var events = data.events || [];
+    if (!historyAfter) {
+      historyPoints = points;
+      historyEvents = events;
+    } else {
+      if (points.length) historyPoints = historyPoints.concat(points);
+      if (events.length) historyEvents = historyEvents.concat(events);
+    }
+    if (historyPoints.length) historyAfter = historyPoints[historyPoints.length - 1].t;
+    historyIntervals = data.intervals || historyIntervals;
+    if (selectedOn != null && !findInterval(selectedOn)) selectedOn = null;
+    showHistory(historyPoints, historyEvents, historyIntervals);
+  }).catch(function () {
+  }).then(function () {
+    historyLoading = false;
+  });
 }
 
 function showPlug(plug) {
@@ -252,19 +582,32 @@ function tick() {
         }
       });
     }
-    if (first && first.ok && first.mm != null && first.seq !== lastSeq) {
-      lastSeq = first.seq;
-      samples.push(first.mm);
-      if (samples.length > 80) samples.shift();
-      draw();
-    }
+    if (first && first.seq !== lastSeq) lastSeq = first.seq;
     if (!hzDrag && data.rate_hz) {
       document.getElementById("hz").value = String(data.rate_hz);
       document.getElementById("hz-label").textContent = data.rate_hz + " Hz";
     }
-    if (!mmDrag && data.light && data.light.on_below_mm) {
-      document.getElementById("threshold").value = String(data.light.on_below_mm);
-      document.getElementById("mm-label").textContent = data.light.on_below_mm + " mm";
+    if (data.light && !mmDrag && !minDrag) {
+      var minMm = data.light.on_min_mm;
+      if (minMm == null) minMm = 5;
+      var maxMm = data.light.on_below_mm || 45;
+      document.getElementById("min-threshold").value = String(minMm);
+      document.getElementById("threshold").value = String(maxMm);
+      document.getElementById("min-label").textContent = minMm + " mm";
+      document.getElementById("max-label").textContent = maxMm + " mm";
+      document.getElementById("mm-label").textContent = minMm + "–" + maxMm + " mm";
+    }
+    if (data.light && !holdDrag) {
+      var holdMs = data.light.hold_ms;
+      if (holdMs == null) holdMs = 200;
+      document.getElementById("hold-delay").value = String(holdMs);
+      document.getElementById("hold-label").textContent = delayLabel(holdMs);
+    }
+    if (data.light && !stableDrag) {
+      var stableMm = data.light.stable_mm;
+      if (stableMm == null) stableMm = 20;
+      document.getElementById("stable-mm").value = String(stableMm);
+      document.getElementById("stable-label").textContent = stableMm + " mm";
     }
     if (data.light && !coverDrag) {
       var coverMs = data.light.cover_delay_ms || 0;
@@ -282,9 +625,12 @@ function tick() {
     showSensor(data.sensor);
     var active = data.link || "usb";
     if (seenLink !== null && seenLink !== active) {
-      samples = [];
       lastSeq = -1;
-      draw();
+      userZoomed = false;
+      historyAfter = 0;
+      historyPoints = [];
+      historyEvents = [];
+      loadHistory();
     }
     seenLink = active;
     showLinkChoice(active);
@@ -309,15 +655,42 @@ hzInput.oninput = function () {
 };
 hzInput.onchange = function () { hzDrag = false; };
 
+var minInput = document.getElementById("min-threshold");
 var mmInput = document.getElementById("threshold");
-mmInput.onpointerdown = function () { mmDrag = true; };
-mmInput.oninput = function () {
-  mmDrag = true;
-  document.getElementById("mm-label").textContent = mmInput.value + " mm";
+function showInterval() {
+  var minMm = Number(minInput.value);
+  var maxMm = Number(mmInput.value);
+  if (minMm >= maxMm) {
+    if (minDrag) {
+      minMm = maxMm - 1;
+      minInput.value = String(minMm);
+    } else {
+      maxMm = minMm + 1;
+      mmInput.value = String(maxMm);
+    }
+  }
+  document.getElementById("min-label").textContent = minMm + " mm";
+  document.getElementById("max-label").textContent = maxMm + " mm";
+  document.getElementById("mm-label").textContent = minMm + "–" + maxMm + " mm";
+  return {min: minMm, mm: maxMm};
+}
+minInput.onpointerdown = function () { minDrag = true; };
+minInput.oninput = function () {
+  minDrag = true;
   fetch("/api/threshold", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({mm: Number(mmInput.value)})
+    body: JSON.stringify(showInterval())
+  });
+};
+minInput.onchange = function () { minDrag = false; };
+mmInput.onpointerdown = function () { mmDrag = true; };
+mmInput.oninput = function () {
+  mmDrag = true;
+  fetch("/api/threshold", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(showInterval())
   });
 };
 mmInput.onchange = function () { mmDrag = false; };
@@ -347,6 +720,34 @@ function bindDelay(id, labelId, field, dragName) {
 }
 bindDelay("cover-delay", "cover-label", "cover", "cover");
 bindDelay("uncover-delay", "uncover-label", "uncover", "uncover");
+(function () {
+  var input = document.getElementById("hold-delay");
+  input.onpointerdown = function () { holdDrag = true; };
+  input.oninput = function () {
+    holdDrag = true;
+    document.getElementById("hold-label").textContent = delayLabel(input.value);
+    fetch("/api/delay", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({hold: Number(input.value)})
+    });
+  };
+  input.onchange = function () { holdDrag = false; };
+})();
+(function () {
+  var input = document.getElementById("stable-mm");
+  input.onpointerdown = function () { stableDrag = true; };
+  input.oninput = function () {
+    stableDrag = true;
+    document.getElementById("stable-label").textContent = input.value + " mm";
+    fetch("/api/delay", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({stable: Number(input.value)})
+    });
+  };
+  input.onchange = function () { stableDrag = false; };
+})();
 
 document.getElementById("scan-btn").onclick = function () {
   var btn = document.getElementById("scan-btn");
@@ -432,8 +833,20 @@ document.getElementById("plug-btn").onclick = function () {
   });
 };
 
+bindChartFlag();
+
+document.getElementById("zoom-reset").onclick = function () {
+  ignoreZoom = true;
+  if (historyChart) historyChart.resetZoom();
+  userZoomed = false;
+  showHistory(historyPoints, historyEvents, historyIntervals);
+  setTimeout(function () { ignoreZoom = false; }, 400);
+};
+
 tick();
 setInterval(tick, 50);
+loadHistory();
+setInterval(loadHistory, 250);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(function () {});
 </script>
 </body>

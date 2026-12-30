@@ -147,6 +147,11 @@
         <div id="pass-rows" class="span2"></div>
         <label for="depth">Depth</label>
         <input id="depth" value="0" title="Wird im Ebenennamen gespeichert und nicht an den Plotter gesendet.">
+        <label for="origin-anchor">Origin</label>
+        <select id="origin-anchor" title="Links oben legt die obere linke Ecke der Zeichnung auf den Kopf. Links unten legt die untere linke Ecke auf den Kopf.">
+            <option value="top-left">Links oben</option>
+            <option value="bottom-left">Links unten</option>
+        </select>
         <div class="span2 toggle-row">
             <span>Zusammenhaengend</span>
             <button id="stay" type="button" class="toggle on" aria-pressed="true" title="Ja: das Messer bleibt unten, auch zwischen Pfaden die sich beruehren. Nein: das Messer hebt zwischen den Pfaden und den Durchgaengen ab.">Ja</button>
@@ -443,6 +448,7 @@
                 </div>
                 <div class="line">
                     <button id="config-edit-load" type="button">Laden</button>
+                    <button id="config-new" type="button">Neu</button>
                     <button id="config-save" type="button">Speichern</button>
                     <button id="config-rename" type="button">Umbenennen</button>
                     <button id="config-delete" type="button">Loeschen</button>
