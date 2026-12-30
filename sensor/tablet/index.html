@@ -117,8 +117,6 @@ input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
       <input id="threshold" type="range" min="2" max="400" value="45" step="1">
       <div class="label" style="margin-top:12px">Alle Werte im Bereich, kein Aussetzer <span id="hold-label">200 ms</span></div>
       <input id="hold-delay" type="range" min="0" max="1000" value="200" step="10">
-      <div class="label" style="margin-top:12px">Werte beieinander <span id="stable-label">20 mm</span></div>
-      <input id="stable-mm" type="range" min="0" max="40" value="20" step="1">
       <div class="label" style="margin-top:12px">Nach Zudecken <span id="cover-label">0 ms</span></div>
       <input id="cover-delay" type="range" min="0" max="5000" value="0" step="100">
       <div class="label" style="margin-top:12px">Nach Aufdecken <span id="uncover-label">0 ms</span></div>
@@ -146,7 +144,6 @@ var minDrag = false;
 var coverDrag = false;
 var uncoverDrag = false;
 var holdDrag = false;
-var stableDrag = false;
 
 function delayLabel(ms) {
   ms = Number(ms) || 0;
@@ -325,6 +322,15 @@ function clockLabel(ts, precise) {
   return text + "." + String(ms).padStart(3, "0");
 }
 
+function historyLabel(data) {
+  var label = document.getElementById("history-label");
+  if (!label || !data.length) return;
+  var span = Math.max(0, data[data.length - 1].x - data[0].x);
+  var minutes = Math.floor(span / 60);
+  var seconds = Math.round(span % 60);
+  label.textContent = "Gesamte Historie · " + minutes + " min " + seconds + " s";
+}
+
 function showHistory(points, events, intervals) {
   ensureChart();
   if (!historyChart) return;
@@ -337,14 +343,32 @@ function showHistory(points, events, intervals) {
     historyChart.options.scales.x.max = data[data.length - 1].x;
   }
   historyChart.update("none");
-  var label = document.getElementById("history-label");
-  if (label && data.length) {
-    var span = Math.max(0, data[data.length - 1].x - data[0].x);
-    var minutes = Math.floor(span / 60);
-    var seconds = Math.round(span % 60);
-    label.textContent = "Gesamte Historie · " + minutes + " min " + seconds + " s";
-  }
+  historyLabel(data);
   showChartFlag();
+}
+
+function appendHistory(points, events, intervals) {
+  ensureChart();
+  if (!historyChart) return;
+  var data = historyChart.data.datasets[0].data;
+  chartPoints(points).forEach(function (point) { data.push(point); });
+  historyChart.$plugEvents = events || [];
+  historyChart.$intervals = intervals || [];
+  if (!userZoomed && data.length) {
+    historyChart.options.scales.x.min = data[0].x;
+    historyChart.options.scales.x.max = data[data.length - 1].x;
+  }
+  historyChart.update("none");
+  historyLabel(data);
+  showChartFlag();
+}
+
+function newerThan(items, lastT) {
+  var fresh = [];
+  for (var i = 0; i < items.length; i++) {
+    if (items[i].t > lastT) fresh.push(items[i]);
+  }
+  return fresh;
 }
 
 function intervalStart(item) {
@@ -476,17 +500,37 @@ function loadHistory() {
   fetch(url).then(function (r) { return r.json(); }).then(function (data) {
     var points = data.points || [];
     var events = data.events || [];
-    if (!historyAfter) {
+    var firstLoad = !historyAfter;
+    var freshPoints = [];
+    var grew = false;
+    if (firstLoad) {
       historyPoints = points;
       historyEvents = events;
+      grew = true;
     } else {
-      if (points.length) historyPoints = historyPoints.concat(points);
-      if (events.length) historyEvents = historyEvents.concat(events);
+      var lastPointT = historyPoints.length ? historyPoints[historyPoints.length - 1].t : 0;
+      var lastEventT = historyEvents.length ? historyEvents[historyEvents.length - 1].t : 0;
+      freshPoints = newerThan(points, lastPointT);
+      var freshEvents = newerThan(events, lastEventT);
+      if (freshPoints.length) {
+        historyPoints = historyPoints.concat(freshPoints);
+        grew = true;
+      }
+      if (freshEvents.length) {
+        historyEvents = historyEvents.concat(freshEvents);
+        grew = true;
+      }
     }
     if (historyPoints.length) historyAfter = historyPoints[historyPoints.length - 1].t;
     historyIntervals = data.intervals || historyIntervals;
     if (selectedOn != null && !findInterval(selectedOn)) selectedOn = null;
-    showHistory(historyPoints, historyEvents, historyIntervals);
+    if (firstLoad || !historyChart || !historyChart.data.datasets[0].data.length) {
+      showHistory(historyPoints, historyEvents, historyIntervals);
+    } else if (freshPoints.length) {
+      appendHistory(freshPoints, historyEvents, historyIntervals);
+    } else if (grew) {
+      showHistory(historyPoints, historyEvents, historyIntervals);
+    }
   }).catch(function () {
   }).then(function () {
     historyLoading = false;
@@ -602,12 +646,6 @@ function tick() {
       if (holdMs == null) holdMs = 200;
       document.getElementById("hold-delay").value = String(holdMs);
       document.getElementById("hold-label").textContent = delayLabel(holdMs);
-    }
-    if (data.light && !stableDrag) {
-      var stableMm = data.light.stable_mm;
-      if (stableMm == null) stableMm = 20;
-      document.getElementById("stable-mm").value = String(stableMm);
-      document.getElementById("stable-label").textContent = stableMm + " mm";
     }
     if (data.light && !coverDrag) {
       var coverMs = data.light.cover_delay_ms || 0;
@@ -733,20 +771,6 @@ bindDelay("uncover-delay", "uncover-label", "uncover", "uncover");
     });
   };
   input.onchange = function () { holdDrag = false; };
-})();
-(function () {
-  var input = document.getElementById("stable-mm");
-  input.onpointerdown = function () { stableDrag = true; };
-  input.oninput = function () {
-    stableDrag = true;
-    document.getElementById("stable-label").textContent = input.value + " mm";
-    fetch("/api/delay", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({stable: Number(input.value)})
-    });
-  };
-  input.onchange = function () { stableDrag = false; };
 })();
 
 document.getElementById("scan-btn").onclick = function () {

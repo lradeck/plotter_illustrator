@@ -1,1 +1,1 @@
-{"on_min_mm": 10, "on_below_mm": 40, "cover_delay_ms": 0, "uncover_delay_ms": 2700, "hold_ms": 150, "stable_mm": 20}
+{"on_min_mm": 1, "on_below_mm": 40, "cover_delay_ms": 0, "uncover_delay_ms": 2700, "hold_ms": 150}

@@ -69,7 +69,6 @@ state = {
         "cover_delay_ms": 0,
         "uncover_delay_ms": 0,
         "hold_ms": 200,
-        "stable_mm": 20,
     },
     "sensor": {"on": True},
     "rate_hz": 40,
@@ -80,13 +79,12 @@ wifi_reading = {"mm": None, "ts": 0, "seq": 0, "raw_n": 0, "n": 0, "rate_t": 0, 
 live_mm = {"mm": None, "ts": 0}
 history = []
 detect_samples = []
-DETECT_S = 1.2
 plug_events = []
+plug_kick = threading.Event()
 switch_limits = {}
 activation_flags = {}
 reinit_at = {"ts": 0}
 usb_seen = {"ts": 0}
-plug_kick = threading.Event()
 scan_kick = threading.Event()
 esp_nudge = threading.Event()
 shelly_lock = threading.Lock()
@@ -214,29 +212,24 @@ def take_reading(slot, mm):
             live_mm["mm"] = mm
             live_mm["ts"] = now
             history.append((now, mm))
-            # Keep every reading for detection. The control loop can miss a
-            # short spike when several USB lines arrive before it runs.
-            noisy = (now - reinit_at["ts"]) < 0.1 and 0 < mm < 8000
-            if not noisy:
-                detect_samples.append((now, mm))
-                cutoff = now - 2.0
-                while detect_samples and detect_samples[0][0] < cutoff:
-                    detect_samples.pop(0)
+            detect_samples.append((now, mm))
+            cutoff = now - 2.0
+            while detect_samples and detect_samples[0][0] < cutoff:
+                detect_samples.pop(0)
             plug_kick.set()
             plug_on = state["plug"].get("on")
             hold_ms = state["light"].get("hold_ms")
             limit = state["light"].get("on_below_mm")
             floor = state["light"].get("on_min_mm", 5)
-            stable_mm = state["light"].get("stable_mm", 20)
         else:
             plug_on = None
             hold_ms = None
             limit = None
-            stable_mm = None
+            floor = None
     if use:
         sensor_log(
-            "mm %s link %s plug %s hold %s min %s limit %s stable %s"
-            % (mm, link, plug_on, hold_ms, floor, limit, stable_mm)
+            "mm %s link %s plug %s hold %s min %s limit %s"
+            % (mm, link, plug_on, hold_ms, floor, limit)
         )
     if now - slot.get("rate_t", 0) >= 1:
         print("rate %d/s" % slot["n"], flush=True)
@@ -927,7 +920,6 @@ def apply_plug(on, why="logic"):
                 "hold_ms": state["light"].get("hold_ms", 150),
                 "floor": state["light"].get("on_min_mm", 5),
                 "limit": state["light"].get("on_below_mm", 45),
-                "stable_mm": state["light"].get("stable_mm", 20),
             }
     trace(
         "plug %s %s mm %s age %s http %.0fms%s"
@@ -964,18 +956,69 @@ def set_sensor(on):
     return body
 
 
-def light_loop():
-    """Turn the socket on below the chosen distance and off above it.
+def mark_event(kind):
+    if kind not in ("cover", "uncover"):
+        return {"ok": False, "error": "ungueltig"}
+    now = time.time()
+    with lock:
+        mm = live_mm["mm"]
+        age = now - live_mm["ts"] if live_mm["ts"] else None
+        sensors = list(state["sensors"])
+        plug_on = state["plug"]["on"]
+        limit = state["light"]["on_below_mm"]
+    link = sensors[0].get("link") if sensors else None
+    trace(
+        "mark %s mm %s age %s link %s plug %s limit %s"
+        % (kind, mm, ("%.0fms" % (age * 1000)) if age is not None else "none", link, plug_on, limit)
+    )
+    return {"ok": True, "event": kind, "mm": mm}
 
-    Cover and uncover each wait for their own delay. If the distance
-    changes back before that delay ends, the plug is left as it is.
-    """
+
+def set_force(on):
+    on = bool(on)
+    with lock:
+        state["light"]["force"] = on
+    plug_kick.set()
+    return {"ok": True, "force": on}
+
+
+def hold_window(samples, hold_ms):
+    """Readings that cover the latest hold interval."""
+    if len(samples) < 2:
+        return None
+    if hold_ms <= 0:
+        return samples[-2:]
+    last = samples[-1][0]
+    start = None
+    for i in range(len(samples) - 1, -1, -1):
+        if (last - samples[i][0]) * 1000 >= hold_ms:
+            start = i
+            break
+    if start is None:
+        return None
+    return samples[start:]
+
+
+def hold_ready(samples, hold_ms, floor, limit):
+    """True when the hold window stays in range, with no 0 and no dropout."""
+    window = hold_window(samples, hold_ms)
+    if not window:
+        return False
+    if hold_ms > 0:
+        for i in range(1, len(window)):
+            if (window[i][0] - window[i - 1][0]) * 1000 > hold_ms:
+                return False
+    for _ts, mm in window:
+        if mm == 0 or mm < floor or mm > limit:
+            return False
+    return True
+
+
+def light_loop():
+    """Turn the socket on when the hold window stays inside the limits."""
     held = None
-    was_force = False
     pending = None
     pending_at = 0
-    last_ts = 0
-    ready = False
     was_special = False
     in_cover = False
     cover_i = 0
@@ -987,94 +1030,44 @@ def light_loop():
             enabled = state["sensor"]["on"]
             force = bool(state["light"].get("force"))
             special = bool(state["light"].get("special"))
-            limit = state["light"]["on_below_mm"]
             floor = state["light"].get("on_min_mm", 5)
+            limit = state["light"]["on_below_mm"]
             cover_ms = state["light"]["cover_delay_ms"]
             uncover_ms = state["light"]["uncover_delay_ms"]
-            hold_ms = state["light"].get("hold_ms", 200)
-            stable_mm = state["light"].get("stable_mm", 20)
+            hold_ms = state["light"].get("hold_ms", 150)
             mm_now = live_mm["mm"]
             mm_ts = live_mm["ts"]
             fresh = time.time() - mm_ts < 0.7
+            recent_samples = list(detect_samples)
         if force:
-            was_force = True
             desired = True
             mm = None
             why = "force"
             delay_ms = 0
+        elif not enabled:
+            held = None
+            pending = None
+            was_special = False
+            in_cover = False
+            cover_i = 0
+            uncover_i = 0
+            time.sleep(0.05)
+            continue
         else:
-            if was_force:
-                held = None
-                was_force = False
-                last_ts = 0
-                with lock:
-                    detect_samples[:] = []
-                ready = False
-                in_cover = False
-                cover_i = 0
-                uncover_i = 0
-            if not enabled:
-                held = None
-                pending = None
-                last_ts = 0
-                with lock:
-                    detect_samples[:] = []
-                ready = False
-                in_cover = False
-                cover_i = 0
-                uncover_i = 0
-                time.sleep(0.05)
-                continue
             mm = mm_now if fresh else None
+            ready = hold_ready(recent_samples, hold_ms, floor, limit)
             if mm is None:
-                last_ts = 0
-                with lock:
-                    detect_samples[:] = []
-                ready = False
                 desired = False
                 why = "stale"
                 delay_ms = uncover_ms
+            elif ready:
+                desired = True
+                why = "below"
+                delay_ms = cover_ms
             else:
-                # The distance chip restarts itself when nothing is in range and
-                # the next sample is often a false 0 mm. Ignore close readings
-                # for a tenth of a second after that restart. A real cover does
-                # not restart the chip, so it still switches on the next samples.
-                noisy = (time.time() - reinit_at["ts"]) < 0.1 and 0 < mm < 8000
-                with lock:
-                    recent_samples = [
-                        (ts, val) for ts, val in detect_samples if ts >= mm_ts - DETECT_S
-                    ]
-                # Turn on after a distance drop into the limits, or after a
-                # sustained close stretch. The hold itself is hold_ms and must
-                # stay inside the limits, with no dropout.
-                need_ms = hold_ms
-                ready = cover_ready(recent_samples, need_ms, floor, limit, stable_mm)
-                held_ready = hold_ready(recent_samples, need_ms, floor, limit, stable_mm)
-                if noisy:
-                    desired = held
-                    why = "hold"
-                    delay_ms = 0
-                elif mm < floor or mm > limit or mm >= 8000:
-                    desired = False
-                    why = "above"
-                    delay_ms = uncover_ms
-                elif ready or (held and held_ready):
-                    # Turn on only when the hold window is complete, in range,
-                    # and within the spread. The same spread keeps it on.
-                    desired = True
-                    why = "below"
-                    delay_ms = 0
-                elif held:
-                    # A short in-range spike is not a new cover. Keep the
-                    # uncover countdown running so the plug still turns off
-                    # after the set delay.
-                    desired = False
-                    why = "above"
-                    delay_ms = uncover_ms
-                else:
-                    desired = held
-                    why = "hold"
-                    delay_ms = 0
+                desired = False
+                why = "above"
+                delay_ms = uncover_ms
             if special and not was_special:
                 in_cover = False
                 cover_i = 0
@@ -1082,15 +1075,10 @@ def light_loop():
                 pending = None
             was_special = special
             if special:
-                # Count each real cover and uncover. Skip one, then react once,
-                # then skip one again. Cover and uncover are counted apart.
-                if mm is None or mm < floor or mm > limit or mm >= 8000:
+                if mm is None or mm == 0 or mm < floor or mm > limit or mm >= 8000:
                     covered = False
                     opened = True
-                elif (
-                    not ready
-                    or (time.time() - reinit_at["ts"]) < 0.1
-                ):
+                elif not ready:
                     covered = False
                     opened = False
                 else:
@@ -1146,7 +1134,7 @@ def light_loop():
                     pending = None
                     print("light %s at %s mm" % ("on" if desired else "off", mm), flush=True)
                     sensor_log(
-                        "switch %s mm %s why %s hold %s min %s limit %s stable %s"
+                        "switch %s mm %s why %s hold %s min %s limit %s"
                         % (
                             "on" if desired else "off",
                             mm,
@@ -1154,7 +1142,6 @@ def light_loop():
                             state["light"].get("hold_ms"),
                             state["light"].get("on_min_mm", 5),
                             state["light"].get("on_below_mm"),
-                            state["light"].get("stable_mm", 20),
                         )
                     )
         else:
@@ -1163,150 +1150,11 @@ def light_loop():
             time.sleep(0.005)
 
 
-def mark_event(kind):
-    if kind not in ("cover", "uncover"):
-        return {"ok": False, "error": "ungueltig"}
-    now = time.time()
-    with lock:
-        mm = live_mm["mm"]
-        age = now - live_mm["ts"] if live_mm["ts"] else None
-        sensors = list(state["sensors"])
-        plug_on = state["plug"]["on"]
-        limit = state["light"]["on_below_mm"]
-    link = sensors[0].get("link") if sensors else None
-    trace(
-        "mark %s mm %s age %s link %s plug %s limit %s"
-        % (kind, mm, ("%.0fms" % (age * 1000)) if age is not None else "none", link, plug_on, limit)
-    )
-    return {"ok": True, "event": kind, "mm": mm}
-
-
-def set_force(on):
-    on = bool(on)
-    with lock:
-        state["light"]["force"] = on
-    return {"ok": True, "force": on}
-
-
 def set_special(on):
     on = bool(on)
     with lock:
         state["light"]["special"] = on
     return {"ok": True, "special": on}
-
-
-def hold_window(samples, hold_ms):
-    """Readings that cover the latest hold interval, including dropouts."""
-    if len(samples) < 2:
-        return None
-    if hold_ms <= 0:
-        return samples[-2:]
-    last = samples[-1][0]
-    start = None
-    for i in range(len(samples) - 1, -1, -1):
-        if (last - samples[i][0]) * 1000 >= hold_ms:
-            start = i
-            break
-    if start is None:
-        return None
-    return samples[start:]
-
-
-def hold_ready(samples, hold_ms, floor, limit, stable_mm):
-    """True when every reading in the hold interval is in range.
-
-    A 0 mm dropout, a gap longer than the hold interval, a value outside
-    the limits, or a spread above stable_mm fails the interval.
-    stable_mm None skips the spread check.
-    """
-    window = hold_window(samples, hold_ms)
-    if not window:
-        return False
-    if hold_ms > 0:
-        for i in range(1, len(window)):
-            if (window[i][0] - window[i - 1][0]) * 1000 > hold_ms:
-                return False
-    vals = [mm for _ts, mm in window]
-    if any(mm < floor or mm > limit for mm in vals):
-        return False
-    if stable_mm is not None and max(vals) - min(vals) > stable_mm:
-        return False
-    return True
-
-
-FAR_MM = 100
-
-
-def drop_ready(samples, hold_ms, floor, limit, stable_mm):
-    """True after the distance falls from far into the band and then holds.
-
-    The drop is the fall from a reading at or above FAR_MM into the limits.
-    A single undershoot below the floor may happen before the band is entered.
-    After that entry every reading must stay inside the limits for hold_ms,
-    with no gap and with spread at most stable_mm. The far readings themselves
-    are not part of that hold window.
-    """
-    if len(samples) < 2:
-        return False
-    last_far = None
-    for i, (_ts, mm) in enumerate(samples):
-        if mm >= FAR_MM:
-            last_far = i
-    if last_far is None:
-        return False
-    entry = None
-    for i in range(last_far + 1, len(samples)):
-        mm = samples[i][1]
-        if mm < floor:
-            if entry is None:
-                continue
-            return False
-        if floor <= mm <= limit:
-            if entry is None:
-                entry = i
-            continue
-        if entry is None:
-            continue
-        return False
-    if entry is None:
-        return False
-    if samples[last_far][1] - samples[entry][1] <= 0:
-        return False
-    return hold_ready(samples[entry:], hold_ms, floor, limit, stable_mm)
-
-
-def low_ready(samples, hold_ms, floor, limit, stable_mm):
-    """True when the hold is ready after a sustained stretch below the floor."""
-    if not hold_ready(samples, hold_ms, floor, limit, stable_mm):
-        return False
-    window = hold_window(samples, hold_ms)
-    if not window:
-        return False
-    start = window[0][0]
-    before = [(ts, mm) for ts, mm in samples if ts < start]
-    if not before:
-        return False
-    low_ms = max(hold_ms * 2, 300)
-    run_start = None
-    best = 0
-    for ts, mm in before:
-        if mm < floor:
-            if run_start is None:
-                run_start = ts
-            best = max(best, (ts - run_start) * 1000)
-        else:
-            run_start = None
-    return best >= low_ms
-
-
-def cover_ready(samples, hold_ms, floor, limit, stable_mm):
-    """True when a cover arrived by a distance drop or from a close stretch.
-
-    Hovering already inside the band does not turn the plug on.
-    """
-    return drop_ready(samples, hold_ms, floor, limit, stable_mm) or low_ready(
-        samples, hold_ms, floor, limit, stable_mm
-    )
 
 
 def clamp_hold(value):
@@ -1317,17 +1165,6 @@ def clamp_hold(value):
         value = 0
     if value > 1000:
         value = 1000
-    return value
-
-
-def clamp_stable(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return 20
-    value = int(value)
-    if value < 0:
-        value = 0
-    if value > 40:
-        value = 40
     return value
 
 
@@ -1361,8 +1198,6 @@ def load_settings():
         state["light"]["uncover_delay_ms"] = clamp_delay(data.get("uncover_delay_ms", 0))
         if "hold_ms" in data:
             state["light"]["hold_ms"] = clamp_hold(data.get("hold_ms"))
-        if "stable_mm" in data:
-            state["light"]["stable_mm"] = clamp_stable(data.get("stable_mm"))
 
 
 def save_settings():
@@ -1373,7 +1208,6 @@ def save_settings():
             "cover_delay_ms": state["light"]["cover_delay_ms"],
             "uncover_delay_ms": state["light"]["uncover_delay_ms"],
             "hold_ms": state["light"]["hold_ms"],
-            "stable_mm": state["light"].get("stable_mm", 20),
         }
     SETTINGS.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
@@ -1422,14 +1256,11 @@ def set_delays(cover, uncover, hold=None, stable=None):
             state["light"]["uncover_delay_ms"] = clamp_delay(uncover)
         if hold is not None:
             state["light"]["hold_ms"] = clamp_hold(hold)
-        if stable is not None:
-            state["light"]["stable_mm"] = clamp_stable(stable)
         body = {
             "ok": True,
             "cover_delay_ms": state["light"]["cover_delay_ms"],
             "uncover_delay_ms": state["light"]["uncover_delay_ms"],
             "hold_ms": state["light"]["hold_ms"],
-            "stable_mm": state["light"].get("stable_mm", 20),
         }
     try:
         save_settings()
@@ -1501,21 +1332,15 @@ def limits_at(on_ts, fallback):
     return best or fallback
 
 
-def detection_start(samples, on_ts, hold_ms, floor, limit, stable_mm):
-    """Start of the hold calculation that led to this plug-on."""
+def detection_start(samples, on_ts, hold_ms, floor, limit, stable_mm=None):
+    """Start of the hold window that led to this plug-on."""
     buf = []
     ready_start = None
     for ts, mm in samples:
         if ts > on_ts:
             break
-        if ts < on_ts - 2.0:
-            continue
         buf.append((ts, mm))
-        while buf and buf[0][0] < ts - DETECT_S:
-            buf.pop(0)
-        if cover_ready(buf, hold_ms, floor, limit, stable_mm) or hold_ready(
-            buf, hold_ms, floor, limit, stable_mm
-        ):
+        if hold_ready(buf, hold_ms, floor, limit):
             window = hold_window(buf, hold_ms)
             if window:
                 ready_start = window[0][0]
@@ -1563,7 +1388,6 @@ def detection_intervals(samples, events, flags, fallback):
             limits["hold_ms"],
             limits["floor"],
             limits["limit"],
-            limits["stable_mm"],
         )
         intervals.append({
             "start": round(start, 3),
@@ -1581,7 +1405,6 @@ def detection_intervals(samples, events, flags, fallback):
             limits["hold_ms"],
             limits["floor"],
             limits["limit"],
-            limits["stable_mm"],
         )
         intervals.append({
             "start": round(start, 3),
@@ -1598,7 +1421,6 @@ def current_limits():
         "hold_ms": state["light"].get("hold_ms", 150),
         "floor": state["light"].get("on_min_mm", 5),
         "limit": state["light"].get("on_below_mm", 45),
-        "stable_mm": state["light"].get("stable_mm", 20),
     }
 
 
@@ -1700,13 +1522,12 @@ def parse_switch_limits(parts):
                 values[part] = int(parts[i + 1])
             except ValueError:
                 return None
-    if not all(key in values for key in ("hold", "min", "limit", "stable")):
+    if not all(key in values for key in ("hold", "min", "limit")):
         return None
     return {
         "hold_ms": values["hold"],
         "floor": values["min"],
         "limit": values["limit"],
-        "stable_mm": values["stable"],
     }
 
 
@@ -1747,7 +1568,6 @@ def load_history():
     with lock:
         history[:] = loaded
         plug_events[:] = switches
-        detect_samples[:] = []
 
 
 def set_rate(hz):
