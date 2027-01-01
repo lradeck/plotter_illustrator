@@ -112,11 +112,13 @@ input[type=range]{width:100%;height:32px;margin-top:8px;accent-color:#38bdf8}
       <div class="state" id="plug-state">suche im Netz</div>
       <div class="label" style="margin-top:12px">Aktivierung <span id="mm-label">5–45 mm</span></div>
       <div class="label" style="margin-top:8px">Von <span id="min-label">5 mm</span></div>
-      <input id="min-threshold" type="range" min="1" max="399" value="5" step="1">
+      <input id="min-threshold" type="range" min="0" max="399" value="5" step="1">
       <div class="label" style="margin-top:8px">Bis <span id="max-label">45 mm</span></div>
       <input id="threshold" type="range" min="2" max="400" value="45" step="1">
       <div class="label" style="margin-top:12px">Alle Werte im Bereich, kein Aussetzer <span id="hold-label">200 ms</span></div>
       <input id="hold-delay" type="range" min="0" max="1000" value="200" step="10">
+      <div class="label" style="margin-top:12px">Max. Streuung <span id="scatter-label">4 mm</span></div>
+      <input id="scatter" type="range" min="0" max="40" value="4" step="1">
       <div class="label" style="margin-top:12px">Nach Zudecken <span id="cover-label">0 ms</span></div>
       <input id="cover-delay" type="range" min="0" max="5000" value="0" step="100">
       <div class="label" style="margin-top:12px">Nach Aufdecken <span id="uncover-label">0 ms</span></div>
@@ -144,6 +146,7 @@ var minDrag = false;
 var coverDrag = false;
 var uncoverDrag = false;
 var holdDrag = false;
+var scatterDrag = false;
 
 function delayLabel(ms) {
   ms = Number(ms) || 0;
@@ -647,6 +650,12 @@ function tick() {
       document.getElementById("hold-delay").value = String(holdMs);
       document.getElementById("hold-label").textContent = delayLabel(holdMs);
     }
+    if (data.light && !scatterDrag) {
+      var scatterMm = data.light.scatter_mm;
+      if (scatterMm == null) scatterMm = 4;
+      document.getElementById("scatter").value = String(scatterMm);
+      document.getElementById("scatter-label").textContent = scatterMm + " mm";
+    }
     if (data.light && !coverDrag) {
       var coverMs = data.light.cover_delay_ms || 0;
       document.getElementById("cover-delay").value = String(coverMs);
@@ -771,6 +780,20 @@ bindDelay("uncover-delay", "uncover-label", "uncover", "uncover");
     });
   };
   input.onchange = function () { holdDrag = false; };
+})();
+(function () {
+  var input = document.getElementById("scatter");
+  input.onpointerdown = function () { scatterDrag = true; };
+  input.oninput = function () {
+    scatterDrag = true;
+    document.getElementById("scatter-label").textContent = input.value + " mm";
+    fetch("/api/delay", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({scatter: Number(input.value)})
+    });
+  };
+  input.onchange = function () { scatterDrag = false; };
 })();
 
 document.getElementById("scan-btn").onclick = function () {

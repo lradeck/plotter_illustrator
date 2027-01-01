@@ -1,4 +1,4 @@
-const CACHE = "sensoren-v17";
+const CACHE = "sensoren-v19";
 const ASSETS = ["./","index.html","manifest.json","icon-192.png","icon-512.png","vendor/chart.umd.min.js","vendor/hammer.min.js","vendor/chartjs-plugin-zoom.min.js"];
 
 self.addEventListener("install", function (event) {

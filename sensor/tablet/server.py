@@ -69,6 +69,7 @@ state = {
         "cover_delay_ms": 0,
         "uncover_delay_ms": 0,
         "hold_ms": 200,
+        "scatter_mm": 4,
     },
     "sensor": {"on": True},
     "rate_hz": 40,
@@ -143,6 +144,16 @@ def pulse_en(dev):
     ctrl_out(dev, 0xA4, (~0x40) & 0xFFFF, 0)
     time.sleep(0.08)
     ctrl_out(dev, 0xA4, 0xFFFF, 0)
+    time.sleep(0.25)
+
+
+def pulse_en_serial(port):
+    """Same EN pulse as pulse_en, through the Windows COM port."""
+    port.dtr = False
+    port.rts = True
+    time.sleep(0.08)
+    port.rts = False
+    port.dtr = False
     time.sleep(0.25)
 
 
@@ -221,15 +232,17 @@ def take_reading(slot, mm):
             hold_ms = state["light"].get("hold_ms")
             limit = state["light"].get("on_below_mm")
             floor = state["light"].get("on_min_mm", 5)
+            scatter = state["light"].get("scatter_mm", 4)
         else:
             plug_on = None
             hold_ms = None
             limit = None
             floor = None
+            scatter = None
     if use:
         sensor_log(
-            "mm %s link %s plug %s hold %s min %s limit %s"
-            % (mm, link, plug_on, hold_ms, floor, limit)
+            "mm %s link %s plug %s hold %s min %s limit %s scatter %s"
+            % (mm, link, plug_on, hold_ms, floor, limit, scatter)
         )
     if now - slot.get("rate_t", 0) >= 1:
         print("rate %d/s" % slot["n"], flush=True)
@@ -399,6 +412,13 @@ def _read_serial(slot):
     while b"\n" in slot["buf"]:
         line, slot["buf"] = slot["buf"].split(b"\n", 1)
         text = line.decode("ascii", "replace").strip()
+        if "vl53" in text or text.startswith("rst"):
+            trace("usb boot %s" % text[:60])
+        if "vl53 ok" in text or "vl53 start" in text:
+            with lock:
+                reinit_at["ts"] = time.time()
+        if "vl53 fail" in text and slot.get("mm") is None:
+            slot["error"] = "Abstandssensor antwortet nicht"
         if text == "mm timeout":
             slot["mm_t"] = time.time()
             slot["error"] = None
@@ -463,6 +483,7 @@ def serial_loop():
                 slot["error"] = None
                 slot["mm_t"] = time.time()
                 slot["heard_t"] = time.time()
+                slot["reset_t"] = 0
                 print("serial open %s" % name, flush=True)
             except Exception as exc:
                 slot["error"] = str(exc)
@@ -479,6 +500,27 @@ def serial_loop():
                     pass
                 slot["ep"] = None
                 trace("serial read err %s" % exc)
+            else:
+                # Firmware can stall several seconds while the VL53 is
+                # initialized again. Reset only when the board stays silent.
+                silent = time.time() - slot.get("heard_t", time.time())
+                if silent > 8 and time.time() - slot.get("reset_t", 0) > 8:
+                    slot["reset_t"] = time.time()
+                    slot["mm_t"] = time.time()
+                    slot["heard_t"] = time.time()
+                    slot["error"] = "Sensor startet"
+                    slot["buf"] = b""
+                    trace("usb silent %.0fms reset" % (silent * 1000))
+                    try:
+                        pulse_en_serial(slot["ep"])
+                    except Exception as exc:
+                        slot["error"] = str(exc)
+                        try:
+                            slot["ep"].close()
+                        except Exception:
+                            pass
+                        slot["ep"] = None
+                        trace("usb reset err %s" % exc)
         _publish_cards(opened)
         if slot.get("ep") is None:
             time.sleep(0.3)
@@ -920,6 +962,7 @@ def apply_plug(on, why="logic"):
                 "hold_ms": state["light"].get("hold_ms", 150),
                 "floor": state["light"].get("on_min_mm", 5),
                 "limit": state["light"].get("on_below_mm", 45),
+                "scatter_mm": state["light"].get("scatter_mm", 4),
             }
     trace(
         "plug %s %s mm %s age %s http %.0fms%s"
@@ -999,8 +1042,18 @@ def hold_window(samples, hold_ms):
     return samples[start:]
 
 
-def hold_ready(samples, hold_ms, floor, limit):
-    """True when the hold window stays in range, with no 0 and no dropout."""
+def window_scatter(window):
+    """Population standard deviation of the hold-window distances, in mm."""
+    vals = [mm for _ts, mm in window]
+    n = len(vals)
+    if n < 2:
+        return 0.0
+    mean = sum(vals) / float(n)
+    return (sum((mm - mean) ** 2 for mm in vals) / float(n)) ** 0.5
+
+
+def hold_ready(samples, hold_ms, floor, limit, scatter_mm=0):
+    """True when the hold window stays in range, with no dropout."""
     window = hold_window(samples, hold_ms)
     if not window:
         return False
@@ -1009,9 +1062,27 @@ def hold_ready(samples, hold_ms, floor, limit):
             if (window[i][0] - window[i - 1][0]) * 1000 > hold_ms:
                 return False
     for _ts, mm in window:
-        if mm == 0 or mm < floor or mm > limit:
+        if mm < floor or mm > limit:
             return False
+    if scatter_mm and window_scatter(window) > scatter_mm:
+        return False
     return True
+
+
+def hold_open(samples, hold_ms, floor, limit):
+    """True when the latest reading has stayed outside the cover band for the hold."""
+    if not samples:
+        return False
+    last_ts, last_mm = samples[-1]
+    if floor <= last_mm <= limit and last_mm < 8000:
+        return False
+    last_in = None
+    for ts, mm in samples:
+        if floor <= mm <= limit and mm < 8000:
+            last_in = ts
+    if last_in is None:
+        return True
+    return (last_ts - last_in) * 1000 >= hold_ms
 
 
 def light_loop():
@@ -1035,6 +1106,7 @@ def light_loop():
             cover_ms = state["light"]["cover_delay_ms"]
             uncover_ms = state["light"]["uncover_delay_ms"]
             hold_ms = state["light"].get("hold_ms", 150)
+            scatter_mm = state["light"].get("scatter_mm", 4)
             mm_now = live_mm["mm"]
             mm_ts = live_mm["ts"]
             fresh = time.time() - mm_ts < 0.7
@@ -1055,7 +1127,7 @@ def light_loop():
             continue
         else:
             mm = mm_now if fresh else None
-            ready = hold_ready(recent_samples, hold_ms, floor, limit)
+            ready = hold_ready(recent_samples, hold_ms, floor, limit, scatter_mm)
             if mm is None:
                 desired = False
                 why = "stale"
@@ -1068,60 +1140,30 @@ def light_loop():
                 desired = False
                 why = "above"
                 delay_ms = uncover_ms
-            if special and not was_special:
+            just_special = special and not was_special
+            if just_special:
                 in_cover = False
                 cover_i = 0
                 uncover_i = 0
                 pending = None
             was_special = special
             if special:
-                if mm is None or mm == 0 or mm < floor or mm > limit or mm >= 8000:
-                    covered = False
-                    opened = True
-                elif not ready:
-                    covered = False
-                    opened = False
-                else:
-                    covered = True
-                    opened = False
-                if covered and not in_cover:
+                if not in_cover and ready:
                     in_cover = True
                     cover_i += 1
-                    if cover_i % 2 == 0:
-                        desired = True
-                        why = "below"
-                        delay_ms = cover_ms
-                        trace("special cover %d on" % cover_i)
-                    else:
-                        desired = held
-                        why = "hold"
-                        delay_ms = 0
-                        trace("special cover %d skip" % cover_i)
-                elif opened and in_cover:
+                    trace("special cover %d %s" % (cover_i, "on" if cover_i % 2 == 0 else "skip"))
+                elif in_cover and hold_open(recent_samples, hold_ms, floor, limit):
                     in_cover = False
                     uncover_i += 1
-                    if uncover_i % 2 == 0:
-                        desired = False
-                        why = "stale" if mm is None else "above"
-                        delay_ms = uncover_ms
-                        trace("special uncover %d off" % uncover_i)
-                    else:
-                        desired = held
-                        why = "hold"
-                        delay_ms = 0
-                        trace("special uncover %d skip" % uncover_i)
-                elif in_cover and cover_i % 2 == 0:
+                    trace("special uncover %d %s" % (uncover_i, "off" if uncover_i % 2 == 0 else "skip"))
+                if in_cover and cover_i % 2 == 0:
                     desired = True
                     why = "below"
                     delay_ms = cover_ms
-                elif not in_cover and uncover_i and uncover_i % 2 == 0:
-                    desired = False
-                    why = "stale" if mm is None else "above"
-                    delay_ms = uncover_ms
                 else:
-                    desired = held
-                    why = "hold"
-                    delay_ms = 0
+                    desired = False
+                    why = "above"
+                    delay_ms = 0 if just_special else uncover_ms
         if desired is not None and desired != held and plug_ip["ip"]:
             now = time.time()
             if pending != desired:
@@ -1134,7 +1176,7 @@ def light_loop():
                     pending = None
                     print("light %s at %s mm" % ("on" if desired else "off", mm), flush=True)
                     sensor_log(
-                        "switch %s mm %s why %s hold %s min %s limit %s"
+                        "switch %s mm %s why %s hold %s min %s limit %s scatter %s"
                         % (
                             "on" if desired else "off",
                             mm,
@@ -1142,6 +1184,7 @@ def light_loop():
                             state["light"].get("hold_ms"),
                             state["light"].get("on_min_mm", 5),
                             state["light"].get("on_below_mm"),
+                            state["light"].get("scatter_mm", 4),
                         )
                     )
         else:
@@ -1154,6 +1197,7 @@ def set_special(on):
     on = bool(on)
     with lock:
         state["light"]["special"] = on
+    plug_kick.set()
     return {"ok": True, "special": on}
 
 
@@ -1165,6 +1209,17 @@ def clamp_hold(value):
         value = 0
     if value > 1000:
         value = 1000
+    return value
+
+
+def clamp_scatter(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 4
+    value = int(round(value))
+    if value < 0:
+        value = 0
+    if value > 40:
+        value = 40
     return value
 
 
@@ -1190,14 +1245,16 @@ def load_settings():
             state["light"]["on_below_mm"] = mm
             state["light"]["off_above_mm"] = mm
         floor = data.get("on_min_mm", 5)
-        if not isinstance(floor, bool) and isinstance(floor, int) and 1 <= floor <= 399:
+        if not isinstance(floor, bool) and isinstance(floor, int) and 0 <= floor <= 399:
             state["light"]["on_min_mm"] = floor
         if state["light"]["on_min_mm"] >= state["light"]["on_below_mm"]:
-            state["light"]["on_min_mm"] = max(1, state["light"]["on_below_mm"] - 1)
+            state["light"]["on_min_mm"] = max(0, state["light"]["on_below_mm"] - 1)
         state["light"]["cover_delay_ms"] = clamp_delay(data.get("cover_delay_ms", 0))
         state["light"]["uncover_delay_ms"] = clamp_delay(data.get("uncover_delay_ms", 0))
         if "hold_ms" in data:
             state["light"]["hold_ms"] = clamp_hold(data.get("hold_ms"))
+        if "scatter_mm" in data:
+            state["light"]["scatter_mm"] = clamp_scatter(data.get("scatter_mm"))
 
 
 def save_settings():
@@ -1208,6 +1265,7 @@ def save_settings():
             "cover_delay_ms": state["light"]["cover_delay_ms"],
             "uncover_delay_ms": state["light"]["uncover_delay_ms"],
             "hold_ms": state["light"]["hold_ms"],
+            "scatter_mm": state["light"]["scatter_mm"],
         }
     SETTINGS.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
@@ -1229,7 +1287,7 @@ def set_threshold(mm=None, minimum=None):
         floor = state["light"].get("on_min_mm", 5)
         top = state["light"]["on_below_mm"]
         if minimum is not None:
-            floor = clamp_mm(minimum, floor, 1, 399)
+            floor = clamp_mm(minimum, floor, 0, 399)
         if mm is not None:
             top = clamp_mm(mm, top, 2, 400)
         if floor >= top:
@@ -1248,7 +1306,7 @@ def set_threshold(mm=None, minimum=None):
     return body
 
 
-def set_delays(cover, uncover, hold=None, stable=None):
+def set_delays(cover, uncover, hold=None, stable=None, scatter=None):
     with lock:
         if cover is not None:
             state["light"]["cover_delay_ms"] = clamp_delay(cover)
@@ -1256,11 +1314,14 @@ def set_delays(cover, uncover, hold=None, stable=None):
             state["light"]["uncover_delay_ms"] = clamp_delay(uncover)
         if hold is not None:
             state["light"]["hold_ms"] = clamp_hold(hold)
+        if scatter is not None:
+            state["light"]["scatter_mm"] = clamp_scatter(scatter)
         body = {
             "ok": True,
             "cover_delay_ms": state["light"]["cover_delay_ms"],
             "uncover_delay_ms": state["light"]["uncover_delay_ms"],
             "hold_ms": state["light"]["hold_ms"],
+            "scatter_mm": state["light"]["scatter_mm"],
         }
     try:
         save_settings()
@@ -1332,7 +1393,7 @@ def limits_at(on_ts, fallback):
     return best or fallback
 
 
-def detection_start(samples, on_ts, hold_ms, floor, limit, stable_mm=None):
+def detection_start(samples, on_ts, hold_ms, floor, limit, scatter_mm=0, stable_mm=None):
     """Start of the hold window that led to this plug-on."""
     buf = []
     ready_start = None
@@ -1340,7 +1401,7 @@ def detection_start(samples, on_ts, hold_ms, floor, limit, stable_mm=None):
         if ts > on_ts:
             break
         buf.append((ts, mm))
-        if hold_ready(buf, hold_ms, floor, limit):
+        if hold_ready(buf, hold_ms, floor, limit, scatter_mm):
             window = hold_window(buf, hold_ms)
             if window:
                 ready_start = window[0][0]
@@ -1388,6 +1449,7 @@ def detection_intervals(samples, events, flags, fallback):
             limits["hold_ms"],
             limits["floor"],
             limits["limit"],
+            limits.get("scatter_mm", 0),
         )
         intervals.append({
             "start": round(start, 3),
@@ -1405,6 +1467,7 @@ def detection_intervals(samples, events, flags, fallback):
             limits["hold_ms"],
             limits["floor"],
             limits["limit"],
+            limits.get("scatter_mm", 0),
         )
         intervals.append({
             "start": round(start, 3),
@@ -1421,6 +1484,7 @@ def current_limits():
         "hold_ms": state["light"].get("hold_ms", 150),
         "floor": state["light"].get("on_min_mm", 5),
         "limit": state["light"].get("on_below_mm", 45),
+        "scatter_mm": state["light"].get("scatter_mm", 4),
     }
 
 
@@ -1517,7 +1581,7 @@ def parse_log_ts(date, clock):
 def parse_switch_limits(parts):
     values = {}
     for i, part in enumerate(parts):
-        if part in ("hold", "min", "limit", "stable") and i + 1 < len(parts):
+        if part in ("hold", "min", "limit", "stable", "scatter") and i + 1 < len(parts):
             try:
                 values[part] = int(parts[i + 1])
             except ValueError:
@@ -1528,6 +1592,7 @@ def parse_switch_limits(parts):
         "hold_ms": values["hold"],
         "floor": values["min"],
         "limit": values["limit"],
+        "scatter_mm": values.get("scatter", 0),
     }
 
 
@@ -1680,6 +1745,7 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("uncover"),
                     body.get("hold"),
                     body.get("stable"),
+                    body.get("scatter"),
                 )
             )
             return

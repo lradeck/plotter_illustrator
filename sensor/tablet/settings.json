@@ -1,1 +1,1 @@
-{"on_min_mm": 1, "on_below_mm": 40, "cover_delay_ms": 0, "uncover_delay_ms": 2700, "hold_ms": 150}
+{"on_min_mm": 42, "on_below_mm": 65, "cover_delay_ms": 0, "uncover_delay_ms": 2500, "hold_ms": 150, "scatter_mm": 20}
